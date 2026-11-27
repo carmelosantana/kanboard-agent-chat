@@ -7,6 +7,7 @@ use CarmeloSantana\PHPAgents\Contract\MessageInterface;
 use CarmeloSantana\PHPAgents\Contract\ProviderInterface;
 use CarmeloSantana\PHPAgents\Enum\ProviderFinishReason;
 use CarmeloSantana\PHPAgents\Provider\Response;
+use CarmeloSantana\PHPAgents\Provider\Stream\StreamsEventsFromResponses;
 use CarmeloSantana\PHPAgents\Provider\Usage;
 use CarmeloSantana\PHPAgents\Tool\ToolCall;
 
@@ -14,10 +15,13 @@ use CarmeloSantana\PHPAgents\Tool\ToolCall;
  * A scripted php-agents provider: each stream() call plays the next turn of the script, so
  * tests drive the real AbstractAgent loop. A turn is a list of Response chunks and closures
  * (run between chunks, for side effects such as a stop request), or a Throwable to throw.
- * Every call's messages and tool names are recorded.
+ * Every call's messages and tool names are recorded. streamEvents() plays the same script as
+ * typed events, via php-agents' StreamsEventsFromResponses.
  */
 final class FakeProvider implements ProviderInterface
 {
+    use StreamsEventsFromResponses;
+
     /** @var list<array{messages: list<MessageInterface>, tools: list<string>}> */
     public array $calls = [];
 
