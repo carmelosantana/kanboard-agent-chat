@@ -4,6 +4,7 @@ require_once 'tests/units/Base.php';
 use ChatParts\Model\Participant;
 use ChatParts\Model\Part\TextPart;
 use Kanboard\Core\Security\Role;
+use Kanboard\Model\UserModel;
 use Kanboard\Plugin\AgentChat\Model\InboxModel;
 use Kanboard\Plugin\AgentChat\Model\MessageModel;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
@@ -29,9 +30,9 @@ class InboxRingTest extends Base
         $pdo = $this->container['db']->getConnection();
         \Kanboard\Plugin\AgentChat\Schema\version_1($pdo);
         \Kanboard\Plugin\AgentChat\Schema\version_2($pdo);
+        \Kanboard\Plugin\AgentChat\Schema\version_3($pdo);
 
         $this->inbox = new InboxModel($this->container);
-        \Kanboard\Plugin\AgentChat\Schema\version_3($pdo);
         $this->project = (int) $this->container['projectModel']->create(['name' => 'Chat']);
         $this->otherProject = (int) $this->container['projectModel']->create(['name' => 'Elsewhere']);
         $this->human = $this->member('human');
@@ -96,6 +97,56 @@ class InboxRingTest extends Base
         $this->assertSame([$plain], array_column($this->inbox->readRoom($this->agentB, $this->project, before: $ring), 'id'));
     }
 
+    public function testStringRecipientIdsStillExcludeTheSender(): void
+    {
+        $id = $this->message($this->agentA, 'agent', $this->project, '@agent-a @agent-b hello');
+        $this->assertSame([$this->agentB], $this->inbox->recordPost(
+            $id, [(string) $this->agentA, (string) $this->agentB], null, self::NOW
+        ));
+        $this->assertSame([], $this->inbox->readInbox($this->agentA, [$this->project])['messages']);
+    }
+
+    public function testRecipientMissingAfterTheAccessCheckIsSkipped(): void
+    {
+        $id = $this->message($this->human, 'human', $this->project, '@agent-b hello');
+        $agent = $this->container['userModel']->getById($this->agentB);
+        $users = $this->createMock(UserModel::class);
+        $users->method('getById')->with($this->agentB)->willReturn($agent, null);
+        unset($this->container['userModel']);
+        $this->container['userModel'] = $users;
+
+        $this->assertSame([], $this->inbox->recordPost($id, [$this->agentB], null, self::NOW));
+        $this->assertFalse($this->container['db']->table('agentchat_inbox')->eq('message_id', $id)->exists());
+    }
+
+    public function testInboxPagesDeliveriesOldestFirstWithASeparateLimitForEachProject(): void
+    {
+        $task = $this->message($this->human, 'human', $this->project, '@agent-b status?');
+        $this->record($task);
+        $this->read(ack: true);
+
+        $firstPage = [];
+        $secondPage = [];
+        for ($i = 0; $i < 201; $i++) {
+            foreach ([$this->project, $this->otherProject] as $project) {
+                $id = $this->message($this->agentA, 'agent', $project, 'Update');
+                $this->record($id);
+                if ($i < 200) {
+                    $firstPage[] = $id;
+                } else {
+                    $secondPage[] = $id;
+                }
+            }
+        }
+
+        $this->assertSame($firstPage, array_column($this->read()['messages'], 'id'));
+        $first = $this->read(ack: true);
+        $this->assertSame($firstPage, array_column($first['messages'], 'id'));
+        $this->assertSame([$task], array_column($first['open'], 'message_id'));
+        $this->assertSame($secondPage, array_column($this->read(ack: true)['messages'], 'id'));
+        $this->assertSame([], $this->read(ack: true)['messages']);
+    }
+
     public function testReringsStartAfterFifteenSecondsAndStopAfterThree(): void
     {
         $id = $this->message($this->human, 'human', $this->project, '@agent-b status?');
@@ -111,9 +162,12 @@ class InboxRingTest extends Base
             $out = $this->read(self::NOW + 15 * $count, ack: true, ifRing: true);
             $this->assertSame([$count], array_column($out['reminders'], 'rerings'));
         }
-        $out = $this->read(self::NOW + 60, ack: true, ifRing: true);
+        $out = $this->read(self::NOW + 60, ifRing: true);
         $this->assertSame([], $out['reminders']);
         $this->assertSame([], $out['open']);
+        $this->assertSame('unanswered', $this->container['db']->table('agentchat_inbox')
+            ->eq('message_id', $id)->eq('user_id', $this->agentB)->findOneColumn('task_state'));
+        $this->assertSame($out, $this->read(self::NOW + 60, ack: true, ifRing: true));
         $this->assertSame([], $this->read(self::NOW + 120, ack: true)['reminders']);
         $this->assertSame('unanswered', $this->container['db']->table('agentchat_inbox')
             ->eq('message_id', $id)->eq('user_id', $this->agentB)->findOneColumn('task_state'));
@@ -135,6 +189,24 @@ class InboxRingTest extends Base
         $this->assertSame([], $out['reminders']);
         $this->assertSame('done', $this->container['db']->table('agentchat_inbox')
             ->eq('message_id', $id)->eq('user_id', $this->agentB)->findOneColumn('task_state'));
+    }
+
+    public function testAReplyInTheSameRoomClosesAnUnansweredTask(): void
+    {
+        $id = $this->message($this->human, 'human', $this->project, '@agent-b status?');
+        $this->record($id);
+        foreach ([15, 30, 45, 60] as $seconds) {
+            $this->read(self::NOW + $seconds, ack: true);
+        }
+        $task = $this->container['db']->table('agentchat_inbox')
+            ->eq('message_id', $id)->eq('user_id', $this->agentB);
+
+        $this->record($this->message($this->agentA, 'agent', $this->project, 'Another sender'));
+        $this->record($this->message($this->agentB, 'agent', $this->otherProject, 'Another room'));
+        $this->assertSame('unanswered', $task->findOneColumn('task_state'));
+
+        $this->record($this->message($this->agentB, 'agent', $this->project, 'Late reply'));
+        $this->assertSame('done', $task->findOneColumn('task_state'));
     }
 
     public function testNonLeadMentionsRingWithoutOpeningATask(): void

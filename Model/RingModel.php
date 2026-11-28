@@ -27,7 +27,7 @@ final class RingModel extends Base
         }
         $close = $this->db->getConnection()->prepare(
             "UPDATE agentchat_inbox SET task_state = 'done', next_ring_at = NULL
-            WHERE user_id = ? AND task_state = 'open' AND message_id IN (
+            WHERE user_id = ? AND task_state IN ('open', 'unanswered') AND message_id IN (
                 SELECT id FROM agentchat_messages WHERE room_id = ? AND id < ?
             )"
         );
@@ -59,9 +59,7 @@ final class RingModel extends Base
             ];
 
             if ($due && $count >= self::MAX_RERINGS) {
-                if ($ack) {
-                    $claim->execute(['unanswered', $count, null, $userId, $id, $count]);
-                }
+                $claim->execute(['unanswered', $count, null, $userId, $id, $count]);
                 continue;
             }
 

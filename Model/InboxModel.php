@@ -13,7 +13,7 @@ final class InboxModel extends Base
      * Queue a persisted room post for the project's agent user IDs, including agents without a slot.
      * The primary, when set, is also a lead. Returns the user IDs newly rung by this post.
      *
-     * @param list<int> $agentIds
+     * @param list<int|numeric-string> $agentIds
      * @return list<int>
      */
     public function recordPost(int $messageId, array $agentIds, ?int $primaryUserId = null, ?int $now = null): array
@@ -34,11 +34,15 @@ final class InboxModel extends Base
         $policy = new AccessPolicy($this->container);
         $recipients = [];
         foreach (array_unique($agentIds) as $userId) {
+            $userId = (int) $userId;
             if ($userId === $sender || ! $policy->canView($userId, (int) $room['project_id'])) {
                 continue;
             }
-            $username = $this->userModel->getById($userId)['username'];
-            $recipients[$userId] = in_array(strtolower($username), $mentions, true);
+            $user = $this->userModel->getById($userId);
+            if (empty($user)) {
+                continue;
+            }
+            $recipients[$userId] = in_array(strtolower($user['username']), $mentions, true);
         }
 
         $pdo = $this->db->getConnection();
@@ -46,6 +50,7 @@ final class InboxModel extends Base
         $now ??= (int) $message['created_at'];
         return $this->atomic(function () use ($pdo, $rings, $sender, $roomId, $messageId, $recipients, $lead, $now): array {
             $rings->closeOnPost($sender, $roomId, $messageId);
+            // MySQL dedupe relies on PicoDb leaving MYSQL_ATTR_FOUND_ROWS off so no-op updates count as zero.
             $conflict = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
                 ? 'ON DUPLICATE KEY UPDATE acked = acked'
                 : 'ON CONFLICT (user_id, message_id) DO NOTHING';
@@ -81,23 +86,30 @@ final class InboxModel extends Base
             return ['messages' => [], 'reminders' => [], 'open' => []];
         }
 
-        $pdo = $this->db->getConnection();
-        $placeholders = implode(', ', array_fill(0, count($projects), '?'));
-        $select = $pdo->prepare("SELECT m.id, m.sender_id, m.sender_kind, m.body_text, m.created_at, u.username,
+        $select = "SELECT m.id, m.sender_id, m.sender_kind, m.body_text, m.created_at, u.username,
                 r.project_id, i.acked, i.ring, i.task_state, i.rerings, i.next_ring_at
             FROM agentchat_inbox i
             JOIN agentchat_messages m ON m.id = i.message_id
             JOIN agentchat_rooms r ON r.id = m.room_id
             LEFT JOIN users u ON u.id = m.sender_id
             WHERE i.user_id = ? AND r.kind = 'project' AND m.visibility = 'room' AND m.status = 'done'
-                AND r.project_id IN ($placeholders) AND (i.acked = 0 OR i.task_state = 'open')
-            ORDER BY m.id");
-        $select->execute([$userId, ...$projects]);
-        $rows = $select->fetchAll(PDO::FETCH_ASSOC);
-        $select->closeCursor();
+                AND r.project_id = ?";
+        // Open tasks whose messages were already delivered do not consume the pending delivery limit.
+        $page = $this->db->getConnection()->prepare(
+            "SELECT * FROM ($select AND i.acked = 0 ORDER BY m.id LIMIT 200) pending
+            UNION ALL
+            $select AND i.acked = 1 AND i.task_state = 'open'"
+        );
+        $rows = [];
+        foreach ($projects as $projectId) {
+            $page->execute([$userId, $projectId, $userId, $projectId]);
+            array_push($rows, ...$page->fetchAll(PDO::FETCH_ASSOC));
+            $page->closeCursor();
+        }
+        usort($rows, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
         $read = fn () => $this->deliver($rows, $userId, $ack, $ifRing, $now ?? time());
-        return $ack && $rows !== [] ? $this->atomic($read) : $read();
+        return $rows !== [] ? $this->atomic($read) : $read();
     }
 
     /** The latest completed room messages before an optional id, oldest first. */
