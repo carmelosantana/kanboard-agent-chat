@@ -30,16 +30,18 @@ class PluginVersionTest extends Base
         $json = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true);
         $this->assertSame([], $json['requires']);
         $this->assertSame([
-            ['plugin' => 'AiConnector', 'min_version' => '1.4.0', 'reason' => 'Project bot answers'],
+            ['plugin' => 'AiConnector', 'min_version' => '1.7.0', 'reason' => 'Project bot answers, and attributes its AI spend for Purser'],
             ['plugin' => 'Agents', 'min_version' => '0.5.0', 'reason' => 'Agent badges'],
         ], $json['recommends']);
     }
 
-    // The gate's minimum and the declared recommendation are one number.
-    public function testGateMinimumMatchesRecommendedAiConnector(): void
+    // The recommendation (1.7.0, usage attribution for Purser) is above the gate's minimum (1.4.0,
+    // routing): on AiConnector 1.4–1.6 the bot still answers, without attribution.
+    public function testGateMinimumIsRoutingAndTheRecommendationAddsAttribution(): void
     {
         $json = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true);
-        $this->assertSame($json['recommends'][0]['min_version'], \Kanboard\Plugin\AgentChat\Model\AiGate::MIN_CONNECTOR_VERSION);
+        $this->assertSame('1.7.0', $json['recommends'][0]['min_version']);
+        $this->assertSame('1.4.0', \Kanboard\Plugin\AgentChat\Model\AiGate::MIN_CONNECTOR_VERSION);
     }
 
     public function testInitializeLoadsVendoredChatparts(): void

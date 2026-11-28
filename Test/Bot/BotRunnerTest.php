@@ -664,6 +664,134 @@ class BotRunnerTest extends Base
         $this->assertSame(['final'], $this->eventNames());
     }
 
+    /**
+     * A registry stand-in that hands out $provider and records each buildProvider() call as
+     * [profile, attribution]. With $attributes it has AiConnector 1.7.0's withAttribution(), which
+     * returns a clone carrying the attribution (the original stays unattributed, as in
+     * AiConnector); without it, the 1.4–1.6 API, and the attribution recorded is null.
+     */
+    private function recordingRegistry(FakeProvider $provider, bool $attributes = true): object
+    {
+        $calls = new \ArrayObject();
+        return $attributes
+            ? new class($provider, $calls) {
+                private array $attribution = [];
+
+                public function __construct(private FakeProvider $provider, public \ArrayObject $calls)
+                {
+                }
+
+                public function withAttribution(array $attribution): static
+                {
+                    $clone = clone $this;
+                    $clone->attribution = $attribution;
+                    return $clone;
+                }
+
+                public function buildProvider(?string $profileId = null): FakeProvider
+                {
+                    $this->calls[] = [$profileId, $this->attribution];
+                    return $this->provider;
+                }
+            }
+            : new class($provider, $calls) {
+                public function __construct(private FakeProvider $provider, public \ArrayObject $calls)
+                {
+                }
+
+                public function buildProvider(?string $profileId = null): FakeProvider
+                {
+                    $this->calls[] = [$profileId, null];
+                    return $this->provider;
+                }
+            };
+    }
+
+    public function testRunPassesAttribution(): void
+    {
+        $task = $this->task('Fix the login page');
+        $runId = $this->ask('@bot what is left?', $task);
+        $provider = new FakeProvider([[FakeProvider::text('Two things.')]]);
+        $registry = $this->recordingRegistry($provider);
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame('Two things.', $this->text($final));
+        $calls = $registry->calls->getArrayCopy();
+        $this->assertCount(1, $calls, 'one provider for the run');
+        [$profile, $attribution] = $calls[0];
+        $this->assertSame('p1', $profile, 'the profile routing picked');
+        $context = $attribution['context'];
+        unset($attribution['context']);
+        $this->assertSame([
+            'feature' => \Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE,
+            'project_id' => $this->project,
+            'task_id' => $task,
+            'run_id' => $runId,
+            'user_id' => $this->asker,
+        ], $attribution);
+        $this->assertSame('agentchat.bot', \Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE);
+        $this->assertSame(['instructions', 'tools', 'task', 'history', 'message'], array_keys($context), 'tokens sent on the first request only: no sources cap, no reply reserve');
+        $this->assertContainsOnly('int', $context);
+        $this->assertGreaterThan(0, $context['task'], 'the drawer task is in the instructions');
+        $this->assertGreaterThan(0, $context['message']);
+    }
+
+    public function testARoomRunHasNoTaskInItsAttribution(): void
+    {
+        $runId = $this->ask('@bot hi');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Hello.')]]));
+
+        (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        [[, $attribution]] = $registry->calls->getArrayCopy();
+        $this->assertNull($attribution['task_id']);
+        $this->assertSame($runId, $attribution['run_id']);
+    }
+
+    public function testARegistryWithoutAttributionStillRuns(): void
+    {
+        // AiConnector 1.4–1.6: no withAttribution(), so the provider is built as before.
+        $runId = $this->ask('@bot hi');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Hello.')]]), false);
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame(MessageStatus::Done, $final->status);
+        $this->assertSame('Hello.', $this->text($final));
+        $this->assertSame([['p1', null]], $registry->calls->getArrayCopy());
+    }
+
+    public function testTheImagelessRetryUsesTheSameBuiltProvider(): void
+    {
+        // One built provider per run: its usage emitter sends the context on the first report only.
+        $runId = $this->ask('@bot what is this?');
+        $this->attachToQuestion();
+        $this->container['logger'] = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $provider = new FakeProvider([new RuntimeException('400: this model does not support image input'), [FakeProvider::text('Hello.')]]);
+        $registry = $this->recordingRegistry($provider);
+
+        (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertCount(2, $provider->calls);
+        $calls = $registry->calls->getArrayCopy();
+        $this->assertCount(1, $calls, 'built once');
+        $this->assertSame(\Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE, $calls[0][1]['feature']);
+    }
+
+    public function testWithNoReadyRouteTheRegistryBuildsNothing(): void
+    {
+        $this->container['configModel']->save(['aiconnector_key_p1' => '']);
+        $this->container['memoryCache']->flush();
+        $runId = $this->ask('@bot anyone there?');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Should not be said.')]]));
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame('The bot is not available here.', $this->text($final));
+        $this->assertSame([], $registry->calls->getArrayCopy(), 'no provider built');
+    }
+
     public function testProviderRequestsAreHeldToTheRunTimeLimit(): void
     {
         $this->container['configModel']->save([
