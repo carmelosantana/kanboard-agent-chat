@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 2;
+const VERSION = 3;
 
 // UNIQUE keys are named indexes, never inline constraints: SQLite cannot drop an inline UNIQUE
 // without rebuilding the table, and rebuilding a parent table inside Kanboard's migration
@@ -110,4 +110,24 @@ function version_2($pdo)
 {
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_runs_status_idx ON agentchat_runs(status, started_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_runs_asker_idx ON agentchat_runs(asked_by, started_at)');
+}
+
+// A delivery owns its acknowledgment and, for a lead mention, its reply task.
+function version_3($pdo)
+{
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_inbox (
+        user_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        ring INTEGER NOT NULL DEFAULT 0,
+        acked INTEGER NOT NULL DEFAULT 0,
+        task_state VARCHAR(16) NULL,
+        rerings INTEGER NOT NULL DEFAULT 0,
+        next_ring_at INTEGER NULL,
+        PRIMARY KEY(user_id, message_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY(message_id) REFERENCES agentchat_messages(id) ON DELETE CASCADE
+    )');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_message_idx ON agentchat_inbox(message_id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_pending_idx ON agentchat_inbox(user_id, acked, message_id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_task_idx ON agentchat_inbox(user_id, task_state, message_id)');
 }
