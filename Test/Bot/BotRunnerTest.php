@@ -710,6 +710,9 @@ class BotRunnerTest extends Base
     public function testRunPassesAttribution(): void
     {
         $task = $this->task('Fix the login page');
+        $drawer = ['visibility' => 'private', 'private_to' => $this->asker, 'task_id' => $task];
+        $this->say($this->asker, '@bot who owns this task?', $drawer);
+        $this->botSays('Nobody yet; it is unassigned.', $drawer);
         $runId = $this->ask('@bot what is left?', $task);
         $provider = new FakeProvider([[FakeProvider::text('Two things.')]]);
         $registry = $this->recordingRegistry($provider);
@@ -731,10 +734,26 @@ class BotRunnerTest extends Base
             'user_id' => $this->asker,
         ], $attribution);
         $this->assertSame('agentchat.bot', \Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE);
-        $this->assertSame(['instructions', 'tools', 'task', 'history', 'message'], array_keys($context), 'tokens sent on the first request only: no sources cap, no reply reserve');
-        $this->assertContainsOnly('int', $context);
-        $this->assertGreaterThan(0, $context['task'], 'the drawer task is in the instructions');
-        $this->assertGreaterThan(0, $context['message']);
+
+        // The same fit the run makes: the drawer's task, the asker's read tools, the earlier
+        // exchange as history and the question with its author prefix.
+        $budget = new \Kanboard\Plugin\AgentChat\Bot\ContextBudget($this->container);
+        $scope = new \Kanboard\Plugin\AgentChat\Bot\AskerScope($this->container, $this->asker, $this->project, $task);
+        $tools = \Kanboard\Plugin\AgentChat\Bot\ChatAgent::readTools($scope, new \Kanboard\Plugin\AgentChat\Bot\SourceRegistry());
+        $earlier = array_slice($this->messages->privateThread($this->room, $this->asker, $task), 0, 2);
+        $this->assertSame(['@bot who owns this task?', 'Nobody yet; it is unassigned.'], array_column($earlier, 'body_text'));
+        $history = $budget->history($earlier);
+        $fit = $budget->fit($this->project, $this->asker, $this->container['taskFinderModel']->getById($task), $tools, $history, $budget->tokens('Ana: @bot what is left?', $this->project));
+        $t = array_column($fit['segments'], 'tokens', 'key');
+        $this->assertGreaterThan(0, $t['task']);
+        $this->assertGreaterThan(0, $t['history']);
+        $this->assertSame([
+            'instructions' => $t['instructions'],
+            'tools' => $t['tools'],
+            'task' => $t['task'],
+            'history' => $t['history'],
+            'message' => $t['message'],
+        ], $context, 'tokens sent on the first request only: no sources cap, no reply reserve');
     }
 
     public function testARoomRunHasNoTaskInItsAttribution(): void
