@@ -118,19 +118,6 @@ class BotRunner extends Base
     }
 
     /**
-     * The provider for the project's bot: the profile AiConnector routes agentchat.bot to for
-     * the project (or the override), or null when routing has no ready profile.
-     */
-    public function providerFor(int $projectId): ?ProviderInterface
-    {
-        $profile = AiGate::botProfile($this->container, $projectId);
-        if ($profile === '') {
-            return null;
-        }
-        return $this->providerOverride ?? $this->provider($profile);
-    }
-
-    /**
      * The profile's provider, its requests bounded by the run time limit. AiConnector 1.7.0+
      * reports each of its requests with $attribution (for Purser); 1.4–1.6 builds it without.
      */

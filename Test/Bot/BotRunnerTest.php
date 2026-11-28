@@ -644,7 +644,9 @@ class BotRunnerTest extends Base
         $this->container['projectMetadataModel']->save($this->project, ['agentchat_ai_profile' => 'p1', 'aiconnector_project_profile' => 'p2']);
         $this->container['memoryCache']->flush();
 
-        $this->assertSame('claude-opus-5-5', (new BotRunner($this->container))->providerFor($this->project)->getModel());
+        $profile = \Kanboard\Plugin\AgentChat\Model\AiGate::botProfile($this->container, $this->project);
+        $this->assertSame('p2', $profile);
+        $this->assertSame('claude-opus-5-5', (new BotRunner($this->container))->provider($profile)->getModel());
     }
 
     public function testWithNoReadyRouteTheBotIsNotAvailableAndCallsNoProvider(): void
@@ -656,7 +658,7 @@ class BotRunnerTest extends Base
 
         $final = $this->runBot($runId, $provider);
 
-        $this->assertNull((new BotRunner($this->container))->providerFor($this->project));
+        $this->assertSame('', \Kanboard\Plugin\AgentChat\Model\AiGate::botProfile($this->container, $this->project));
         $this->assertSame([], $provider->calls, 'no provider call');
         $this->assertSame(MessageStatus::Error, $final->status);
         $this->assertSame('The bot is not available here.', $this->text($final));
