@@ -670,16 +670,17 @@ class BotRunnerTest extends Base
      * A registry stand-in that hands out $provider and records each buildProvider() call as
      * [profile, attribution]. With $attributes it has AiConnector 1.7.0's withAttribution(), which
      * returns a clone carrying the attribution (the original stays unattributed, as in
-     * AiConnector); without it, the 1.4–1.6 API, and the attribution recorded is null.
+     * AiConnector); without it, the 1.4–1.6 API, and the attribution recorded is null. A
+     * Throwable for $provider is thrown from buildProvider() (with attribution) instead.
      */
-    private function recordingRegistry(FakeProvider $provider, bool $attributes = true): object
+    private function recordingRegistry(FakeProvider|\Throwable $provider, bool $attributes = true): object
     {
         $calls = new \ArrayObject();
         return $attributes
             ? new class($provider, $calls) {
                 private array $attribution = [];
 
-                public function __construct(private FakeProvider $provider, public \ArrayObject $calls)
+                public function __construct(private FakeProvider|\Throwable $provider, public \ArrayObject $calls)
                 {
                 }
 
@@ -693,11 +694,11 @@ class BotRunnerTest extends Base
                 public function buildProvider(?string $profileId = null): FakeProvider
                 {
                     $this->calls[] = [$profileId, $this->attribution];
-                    return $this->provider;
+                    return $this->provider instanceof \Throwable ? throw $this->provider : $this->provider;
                 }
             }
             : new class($provider, $calls) {
-                public function __construct(private FakeProvider $provider, public \ArrayObject $calls)
+                public function __construct(private FakeProvider|\Throwable $provider, public \ArrayObject $calls)
                 {
                 }
 
@@ -798,6 +799,37 @@ class BotRunnerTest extends Base
         $calls = $registry->calls->getArrayCopy();
         $this->assertCount(1, $calls, 'built once');
         $this->assertSame(\Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE, $calls[0][1]['feature']);
+    }
+
+    public function testARegistryThatThrowsEndsTheRunAsAnExceptionWithoutThePromptInTheLog(): void
+    {
+        $log = [];
+        $this->container['logger'] = new class($log) extends \Psr\Log\AbstractLogger {
+            public function __construct(private array &$log)
+            {
+            }
+
+            public function log($level, $message, array $context = array())
+            {
+                $this->log[] = (string) $message;
+            }
+        };
+        $runId = $this->ask('@bot SECRET-PROMPT what is left?');
+        $registry = $this->recordingRegistry(new RuntimeException('provider build failed'));
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertCount(1, $registry->calls, 'the build was attempted');
+        $this->assertSame(MessageStatus::Error, $final->status);
+        $this->assertSame('The bot could not answer.', $this->text($final));
+        $this->assertSame('exception', json_decode($this->runRow($runId)['usage'], true)['error_code']);
+        $this->assertSame('error', $this->runRow($runId)['status']);
+        $failed = array_values(array_filter($log, static fn (string $line): bool => str_contains($line, "bot run #$runId failed")));
+        $this->assertCount(1, $failed);
+        $this->assertStringContainsString('RuntimeException: provider build failed', $failed[0]);
+        foreach ($log as $line) {
+            $this->assertStringNotContainsString('SECRET-PROMPT', $line);
+        }
     }
 
     public function testWithNoReadyRouteTheRegistryBuildsNothing(): void
