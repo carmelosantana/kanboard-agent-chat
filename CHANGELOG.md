@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Bot runs are attributed for Purser: each run's provider requests carry the feature
+  `agentchat.bot`, the room's project, the drawer's task, the run and the asker, and the first
+  request carries its context tokens (instructions, tools, task, history, message). The
+  AiConnector recommendation asks for 1.7.0; AiConnector 1.4–1.6 still runs the bot, without
+  Purser attribution.
+
 ## 0.2.0 — 2026-11-27
 
 - The project bot uses AiConnector's model routing: AgentChat registers the AI feature

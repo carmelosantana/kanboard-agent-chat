@@ -45,7 +45,7 @@ AgentChat recommends, but does not require:
 
 | Plugin | Minimum | Adds |
 |---|---|---|
-| [AiConnector](https://github.com/carmelosantana/kanboard-ai-connector) | `1.4.0` | the project bot, on the model AiConnector's routing picks (1.4.0 adds model routing and bundles php-agents 0.17+) |
+| [AiConnector](https://github.com/carmelosantana/kanboard-ai-connector) | `1.7.0` | the project bot, on the model AiConnector's routing picks (1.4.0 adds model routing and bundles php-agents 0.17+; 1.7.0 attributes each bot run's AI spend for Purser) |
 | [Agents](https://github.com/carmelosantana/kanboard-agents) | `0.5.0` | Agent badges on agents' messages and an Agents group in the rail |
 
 Online dots from [Presence](https://github.com/carmelosantana/kanboard-presence) are not drawn in
@@ -284,7 +284,7 @@ error within the run time limit plus a grace period.
 ## Without AiConnector
 
 The bot needs AiConnector `1.4.0` or later, with a ready profile routed to `agentchat.bot` for the
-project. Without it (absent, too old, or no ready profile), or with the bot switched off for a
+project (1.7.0 or later also attributes its AI spend for Purser). Without it (absent, too old, or no ready profile), or with the bot switched off for a
 project:
 
 - **The bot UI is gone**: no `@bot` in the placeholder or the mention picker, no "Ask the bot" button
