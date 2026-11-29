@@ -3,12 +3,37 @@
 namespace Kanboard\Plugin\AgentChat\Model;
 
 use Kanboard\Core\Base;
+use Kanboard\Event\GenericEvent;
+use Throwable;
 
 /** The task carried by a lead's ringing delivery. Acknowledging delivery leaves the task open. */
 final class RingModel extends Base
 {
+    /**
+     * Dispatched once per post that rings, after it is committed, with {room: "project:<id>",
+     * user_ids: list<int>} and no message text. The Realtime plugin listens and publishes a
+     * {type:"rang", user_id, room} hint per recipient; with no listener nothing happens.
+     */
+    public const EVENT_RANG = 'agentchat.rang';
+
     private const RERING_SECONDS = 15;
     private const MAX_RERINGS = 3;
+
+    /** @param list<int> $userIds newly rung users; a listener failure is logged, never raised */
+    public function announce(int $projectId, array $userIds): void
+    {
+        if ($userIds === []) {
+            return;
+        }
+        try {
+            $this->dispatcher->dispatch(
+                new GenericEvent(['room' => 'project:'.$projectId, 'user_ids' => array_values($userIds)]),
+                self::EVENT_RANG
+            );
+        } catch (Throwable $error) {
+            $this->logger->error('AgentChat: handing on rings failed: '.$error->getMessage());
+        }
+    }
 
     /** @return array{string, ?int} */
     public function newTask(int $userId, int $roomId, int $messageId, int $now): array

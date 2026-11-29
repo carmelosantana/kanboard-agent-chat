@@ -71,7 +71,7 @@ trait PostsMessages
         $messages = new MessageModel($this->container);
         $sender = (new ParticipantResolver($this->container))->forUser($userId);
         $text = new TextPart('t'.bin2hex(random_bytes(8)), $body); // unique: the bubble's DOM id derives from it
-        // A retry stores nothing new: create() below returns the first message, images and all.
+        // A retry stores nothing new: createWithRings() below returns the first message, images and all.
         $isRetry = $messages->idForClientMsgId($roomId, $sender, $clientMsgId) !== null;
         [$stored, $fileParts] = $isRetry ? [[], []] : $this->storeImages($files, $roomId, $userId, $uploads);
         if ($stored === null) {
@@ -79,12 +79,12 @@ trait PostsMessages
             return null;
         }
         try {
-            $id = $messages->create(
+            $id = $messages->createWithRings(
                 $roomId,
                 $sender,
                 [$text, ...$fileParts],
                 $opts + ($clientMsgId === null || $clientMsgId === '' ? [] : ['client_msg_id' => $clientMsgId]),
-            );
+            )['id'];
         } catch (InvalidArgumentException $e) {
             // Body problems were answered above; anything else (a malformed client_msg_id)
             // gets a fixed message rather than the model's developer text.

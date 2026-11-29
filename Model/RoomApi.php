@@ -59,12 +59,12 @@ class RoomApi extends RpcCall
             }
 
             $room = (new RoomModel($this->container))->forProject($projectId);
-            $id = (new MessageModel($this->container))->create(
+            $id = (new MessageModel($this->container))->createWithRings(
                 (int) $room['id'],
                 (new ParticipantResolver($this->container))->forUser($userId),
                 [new TextPart('t'.bin2hex(random_bytes(8)), $body)],
                 $clientMsgId === null || $clientMsgId === '' ? [] : ['client_msg_id' => $clientMsgId],
-            );
+            )['id'];
             if (! Mention::ofBot($body) || ! (new AccessPolicy($this->container))->canAsk($userId, $projectId) || ! AiGate::isOpenFor($this->container, $projectId)) {
                 return ['message_id' => $id];
             }

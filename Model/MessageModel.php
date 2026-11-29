@@ -143,6 +143,9 @@ class MessageModel extends Base
         ];
         $saved = $this->storePost($values, $projectId, $session, $record);
         if ($saved !== null) {
+            if ($saved['rang'] !== []) {
+                (new RingModel($this->container))->announce($projectId, $saved['rang']);
+            }
             return $saved;
         }
         // Lost a race on agentchat_messages_client_msg_uidx: the other request's row stands.
