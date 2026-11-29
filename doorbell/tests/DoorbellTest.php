@@ -27,6 +27,9 @@ if (PHP_SAPI === 'cli-server') {
     }
     header('Content-Type: application/json');
     if ($path === '/realtime/ticket') {
+        if ($user === 'bob') {
+            usleep(1100000);
+        }
         $ticket = $user.'-'.bin2hex(random_bytes(8));
         file_put_contents("$dir/log", json_encode(['ticket', $user, $ticket])."\n", FILE_APPEND);
         echo json_encode(['ticket' => $ticket, 'topics' => []]);
@@ -34,15 +37,29 @@ if (PHP_SAPI === 'cli-server') {
     }
     $params = json_decode(file_get_contents('php://input'), true)['params'];
     $args = $params['arguments'];
-    file_put_contents("$dir/log", json_encode([$params['name'], $user, $args])."\n", FILE_APPEND);
+    $record = static fn () => file_put_contents("$dir/log", json_encode([$params['name'], $user, $args])."\n", FILE_APPEND);
+    if ($params['name'] === 'read_inbox') {
+        if (is_file("$dir/$user-delay")) {
+            usleep(320000);
+        }
+        if (@unlink("$dir/$user-fail")) {
+            $record();
+            http_response_code(503);
+            return;
+        }
+        if ($args['ack'] && is_file("$dir/$user-ack")) {
+            rename("$dir/$user-ack", "$dir/$user-inbox");
+        }
+    }
     $data = match ($params['name']) {
         'read_inbox' => json_decode((string) @file_get_contents("$dir/$user-inbox"), true) ?? EMPTY_INBOX,
         'chat_read' => ['leases' => []],
         'chat_write' => ['parent' => ['session' => $args['session']], 'primary' => $user],
     };
     if ($params['name'] === 'read_inbox' && $args['ack']) {
-        unlink("$dir/$user-inbox");
+        @unlink("$dir/$user-inbox");
     }
+    $record();
     echo json_encode(['result' => ['isError' => false, 'content' => [['type' => 'text', 'text' => json_encode($data)]]]]);
     return;
 }
@@ -125,6 +142,31 @@ function hookResult(array $hook, int $expected, float $seconds): string
     throw new RuntimeException("hook did not exit within {$seconds}s");
 }
 
+function countReads(string $dir, string $user): int
+{
+    $calls = array_map(static fn (string $line): array => json_decode($line, true), file("$dir/log"));
+    return count(array_filter($calls, static fn (array $call): bool => $call[0] === 'read_inbox' && $call[1] === $user));
+}
+
+function awaitReads(string $dir, string $user, int $before, int $expected): void
+{
+    $end = microtime(true) + 1;
+    do {
+        if (countReads($dir, $user) >= $before + $expected) {
+            return;
+        }
+        usleep(1000);
+    } while (microtime(true) < $end);
+    throw new RuntimeException("expected $expected new inbox reads for $user");
+}
+
+function stillWaiting($socket, string $description): void
+{
+    $read = [$socket];
+    $write = $except = null;
+    check(stream_select($read, $write, $except, 0, 50000) === 0, $description);
+}
+
 function testDoorbell(): void
 {
     $entry = dirname(__DIR__).'/doorbell.php';
@@ -167,8 +209,10 @@ function testDoorbell(): void
         $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         $olderHook = startHook($dir, $alice, 'parent', $processes);
         answer($old, 409);
+        $before = countReads($dir, 'alice');
         $hook = startHook($dir, $alice, 'parent', $processes);
         hookResult($olderHook, 0, 1);
+        awaitReads($dir, 'alice', $before, 1);
         $message = ['id' => 1, 'room' => 'project:1', 'from' => 'worker', 'to' => ['alice'], 'body' => 'wake up test', 'ring' => true];
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$message]] + EMPTY_INBOX));
         $sent = microtime(true);
@@ -177,25 +221,63 @@ function testDoorbell(): void
         printf("  local SSE-to-hook wake %.1f ms\n", (microtime(true) - $sent) * 1000);
         check(str_contains($stderr, 'wake up test') && str_contains($stderr, 'room:"project:1"') && str_contains($stderr, 'sender_session:"parent"'), 'wake text and reply hint');
 
+        $before = countReads($dir, 'alice');
         $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        awaitReads($dir, 'alice', $before, 1);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [array_replace($message, ['id' => 2, 'ring' => false, 'body' => 'fyi only'])]] + EMPTY_INBOX));
-        $before = count(file("$dir/log"));
-        event($streams['alice'], 'epoch-1', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
-        stream_socket_shutdown($streams["alice"], STREAM_SHUT_RDWR);
+        $before = countReads($dir, 'alice');
+        event($streams['alice'], 'epoch-2', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        awaitReads($dir, 'alice', $before, 1);
+        stillWaiting($waiter, 'plain chatter did not wake on a live hint');
+
+        stream_socket_shutdown($streams['alice'], STREAM_SHUT_RDWR);
         fclose($streams['alice']);
-        $stream = sseClient($hub, 'alice', 'epoch-1');
-        event($stream, 'epoch-2', 'reset');
-        usleep(2300000);
-        $calls = array_map(static fn (string $line): array => json_decode($line, true), array_slice(file("$dir/log"), $before));
-        $reads = array_values(array_filter($calls, static fn (array $call): bool => $call[0] === 'read_inbox'));
-        check($reads === [['read_inbox', 'alice', ['session' => 'parent', 'ack' => false]]], 'one authenticated recovery read with no idle polling or duplicate read');
-        $read = [$waiter];
-        $write = $except = null;
-        check(stream_select($read, $write, $except, 0) === 0, 'plain chatter did not wake the hook');
+        $stream = sseClient($hub, 'alice', 'epoch-2');
+        $before = countReads($dir, 'alice');
+        event($stream, 'epoch-3', 'reset');
+        awaitReads($dir, 'alice', $before, 1);
+        usleep(500000);
+        check(countReads($dir, 'alice') === $before + 1, 'one authenticated recovery read and no idle polling');
+        stillWaiting($waiter, 'plain chatter did not wake on reconnect');
         fclose($waiter);
         $inbox = answer(request($alice, '/inbox?ack=1&session=parent', auth('alice')), 200);
         check($inbox['messages'][0]['body'] === 'fyi only', 'ordinary chatter remains for the inbox hook');
-        answer(request($alice, '/inbox?wait=1&ring=1&session=parent', auth('alice')), 200);
+
+        $pending = array_replace($message, ['id' => 3, 'body' => 'already waiting']);
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$pending]] + EMPTY_INBOX));
+        touch("$dir/alice-delay");
+        $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
+        unlink("$dir/alice-delay");
+        check($inbox['messages'] === [$pending], 'arm delivers a pending ring even with a slow board and no hint');
+
+        $before = countReads($dir, 'bob');
+        $bob = $addresses['bob'];
+        answer(request($bob, '/orchestrator', auth('bob'), ['session' => 'parent']), 200);
+        $waiter = request($bob, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('bob'));
+        awaitReads($dir, 'bob', $before, 1);
+        $queued = array_replace($message, ['to' => ['bob']]);
+        file_put_contents("$dir/bob-inbox", json_encode(['messages' => [$queued]] + EMPTY_INBOX));
+        fwrite($streams['bob'], ": connected\n\n");
+        check(answer($waiter, 200)['messages'] === [$queued], 'first stream connection recovers a queued ring without a rang hint');
+
+        $before = countReads($dir, 'alice');
+        $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        awaitReads($dir, 'alice', $before, 1);
+        $retry = array_replace($message, ['id' => 4, 'body' => 'retry after 503']);
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$retry]] + EMPTY_INBOX));
+        touch("$dir/alice-fail");
+        event($stream, 'epoch-4', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        answer($waiter, 503);
+        $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
+        check($inbox['messages'] === [$retry], 'hook retry delivers the pending ring without another hint');
+
+        $lead = array_replace($message, ['id' => 5, 'from' => 'alice']);
+        $chatter = array_replace($message, ['id' => 6, 'body' => 'acked chatter', 'ring' => false]);
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$lead]] + EMPTY_INBOX));
+        file_put_contents("$dir/alice-ack", json_encode(['messages' => [$chatter]] + EMPTY_INBOX));
+        $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
+        check($inbox['messages'] === [$chatter], 'surface acked messages when the ack batch contains no eligible ring');
+        check(answer(request($alice, '/inbox?wait=1&ring=1&session=parent', auth('alice')), 200)['timeout'], 'idle waiter times out');
     } finally {
         foreach (array_reverse($processes) as $process) {
             proc_terminate($process);

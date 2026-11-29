@@ -13,7 +13,7 @@ final class Kanboard
 
     public function ticket(): ?string
     {
-        [$status, $result] = $this->post('/realtime/ticket', null, 500);
+        [$status, $result] = $this->post('/realtime/ticket', null);
         $ticket = $result['ticket'] ?? null;
         return $status === 200 && is_string($ticket) && $ticket !== '' ? $ticket : null;
     }
@@ -25,7 +25,7 @@ final class Kanboard
             'id' => 1,
             'method' => 'tools/call',
             'params' => ['name' => $name, 'arguments' => $arguments],
-        ], 200);
+        ]);
         if ($status === 401 || $status === 403) {
             return [401, ['error' => 'Kanboard refused the credential']];
         }
@@ -44,7 +44,7 @@ final class Kanboard
         return [200, $data];
     }
 
-    private function post(string $route, ?array $body, int $timeout): array
+    private function post(string $route, ?array $body): array
     {
         $request = curl_init($this->base.$route);
         curl_setopt_array($request, [
@@ -52,8 +52,8 @@ final class Kanboard
             CURLOPT_POSTFIELDS => $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR),
             CURLOPT_HTTPHEADER => ["Authorization: $this->authorization", 'Content-Type: application/json', 'Accept: application/json, text/event-stream'],
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT_MS => $timeout,
-            CURLOPT_TIMEOUT_MS => $timeout,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => 5,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
         ]);
         $response = curl_exec($request);

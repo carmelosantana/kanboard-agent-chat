@@ -152,6 +152,7 @@ final class Doorbell
                 $this->clients[$id]['ack'] = $ack;
                 $this->clients[$id]['ring'] = ($params['ring'] ?? '') === '1';
                 $this->clients[$id]['until'] = $now + $wait;
+                $this->wake($now);
                 return;
             }
             [$status, $inbox] = $this->inbox($ack);
@@ -222,7 +223,6 @@ final class Doorbell
 
     private function wake(float $now): void
     {
-        $this->checkInbox = false;
         $this->reminderAt = null;
         $id = $this->waiter;
         $client = $this->clients[$id];
@@ -231,11 +231,13 @@ final class Doorbell
         // Peek first: a recovery read with only chatter or suppressed rings must not ack it.
         [$status, $inbox] = $this->inbox(false);
         if ($status !== 200) {
+            $this->checkInbox = true;
             $this->respond($id, $status, $inbox);
             return;
         }
         $preview = $client['ring'] ? (clone $this->guard)->filter($inbox, $time, $this->primaries) : $inbox;
         if ($preview['messages'] === [] && $preview['reminders'] === []) {
+            $this->checkInbox = false;
             $this->scheduleReminder($inbox, $now);
             return;
         }
@@ -243,13 +245,20 @@ final class Doorbell
         if ($client['ack']) {
             [$status, $inbox] = $this->inbox(true);
             if ($status !== 200) {
+                $this->checkInbox = true;
                 $this->respond($id, $status, $inbox);
                 return;
             }
         }
+        $this->checkInbox = false;
         $this->scheduleReminder($inbox, $now);
         if ($client['ring']) {
-            $inbox = $this->guard->filter($inbox, $time, $this->primaries);
+            $filtered = $this->guard->filter($inbox, $time, $this->primaries);
+            // The ack can return a different batch than the peek. Deliver it if
+            // filtering would otherwise silently consume the entire acked batch.
+            if (!$client['ack'] || $filtered['messages'] !== [] || $filtered['reminders'] !== []) {
+                $inbox = $filtered;
+            }
         }
         if ($inbox['messages'] !== [] || $inbox['reminders'] !== []) {
             $this->respond($id, 200, $inbox);

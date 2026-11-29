@@ -18,7 +18,6 @@ final class EventStream
     private string $cursor = '';
     private string $buffer = '';
     private bool $connected = false;
-    private bool $recover = false;
     private bool $rang = false;
     private float $retryAt = 0;
     private float $delay = self::RETRY_SECONDS;
@@ -65,7 +64,7 @@ final class EventStream
         $this->connection = curl_init($this->url.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986));
         curl_setopt_array($this->connection, [
             CURLOPT_HTTPHEADER => ['Accept: text/event-stream'],
-            CURLOPT_CONNECTTIMEOUT_MS => 500,
+            CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_LOW_SPEED_LIMIT => 1,
             CURLOPT_LOW_SPEED_TIME => 90,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
@@ -82,7 +81,6 @@ final class EventStream
 
     private function retry(float $now): void
     {
-        $this->recover = true;
         $this->retryAt = $now + $this->delay;
         $this->delay = min(self::MAX_RETRY_SECONDS, 2 * $this->delay);
     }
@@ -90,9 +88,8 @@ final class EventStream
     private function consume(string $bytes): int
     {
         if (!$this->connected) {
-            // Queue one inbox check on a resumed connection even if the hub has nothing to replay.
-            $this->rang = $this->rang || $this->recover;
-            $this->recover = false;
+            // Check for queued rings on startup and after each reconnect.
+            $this->rang = true;
             $this->connected = true;
             $this->delay = self::RETRY_SECONDS;
         }
