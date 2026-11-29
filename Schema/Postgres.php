@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 4;
+const VERSION = 5;
 
 // UNIQUE keys are named unique indexes (same names in every dialect) so a later version can drop them.
 function version_1($pdo)
@@ -130,4 +130,25 @@ function version_4($pdo)
     // One row serializes the overlap check and insert, including the first lease.
     $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_lease_lock (id INTEGER PRIMARY KEY)');
     $pdo->exec('INSERT INTO agentchat_lease_lock (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+}
+
+function version_5($pdo)
+{
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_parent_slots (
+        project_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        session_id VARCHAR(200) COLLATE "C" NOT NULL,
+        last_seen BIGINT NOT NULL,
+        PRIMARY KEY(project_id, user_id),
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_parent_session_idx ON agentchat_parent_slots(user_id, session_id)');
+
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_project_primary (
+        project_id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )');
 }

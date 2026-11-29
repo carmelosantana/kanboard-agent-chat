@@ -9,7 +9,10 @@ use ChatParts\Model\Part\Part;
 use ChatParts\Model\Part\TextPart;
 use InvalidArgumentException;
 use Kanboard\Core\Base;
+use Kanboard\Core\Plugin\SchemaHandler;
+use Kanboard\Plugin\Agents\Model\AgentTable;
 use RuntimeException;
+use Throwable;
 
 /**
  * Chat messages: a participant, a status and an ordered list of chatparts parts, stored as the
@@ -27,7 +30,7 @@ class MessageModel extends Base
     public const MAX_REQUEST_BYTES = 65536;
     public const SENDER_KINDS = ['human', 'agent', 'bot', 'system'];
     public const VISIBILITIES = ['room', 'private'];
-    private const OPTIONS = ['client_msg_id', 'visibility', 'private_to', 'task_id', 'reply_to', 'status', 'metadata'];
+    private const OPTIONS = ['client_msg_id', 'visibility', 'private_to', 'task_id', 'reply_to', 'status', 'metadata', 'sender_session'];
     private const CLIENT_MSG_ID = '/^[A-Za-z0-9_-]{1,64}$/';
 
     /** @var array<int, string> user id => display name, per instance */
@@ -62,7 +65,10 @@ class MessageModel extends Base
      * id and changes nothing.
      *
      * @param list<Part> $parts
-     * @param array{client_msg_id?: string, visibility?: string, private_to?: int, task_id?: int, reply_to?: int, status?: string, metadata?: array} $opts
+     * Pass sender_session for agent posts on the session-based chat surface. The legacy room
+     * API and browser composer use their existing Kanboard user authentication.
+     *
+     * @param array{client_msg_id?: string, visibility?: string, private_to?: int, task_id?: int, reply_to?: int, status?: string, metadata?: array, sender_session?: string} $opts
      */
     public function create(int $roomId, Participant $p, array $parts, array $opts = []): int
     {
@@ -97,13 +103,22 @@ class MessageModel extends Base
         $replyTo = isset($opts['reply_to']) ? $this->positiveInt($opts['reply_to'], 'reply_to') : null;
         $status = $this->status($opts['status'] ?? MessageStatus::Done->value);
         $metadata = isset($opts['metadata']) ? $this->encodeMetadata($opts['metadata']) : null;
-
-        if ($clientMsgId !== null && ($existing = $this->findByClientMsgId($roomId, $senderKind, $senderId, $clientMsgId)) !== null) {
-            return $existing;
+        $session = $opts['sender_session'] ?? null;
+        if (array_key_exists('sender_session', $opts) && ($senderKind !== 'agent' || ! is_string($session))) {
+            throw new InvalidArgumentException('sender_session requires an agent and a session ID.');
         }
+        // Kanboard registers the schema version after its migration completes.
+        $record = $visibility === 'room' && $status === MessageStatus::Done->value
+            && (new SchemaHandler($this->container))->getSchemaVersion('AgentChat') >= 5;
+        $room = $record || $session !== null ? (new RoomModel($this->container))->get($roomId) : null;
+        $projectId = $visibility === 'room' && ($room['kind'] ?? null) === 'project' ? (int) $room['project_id'] : null;
+        if ($session !== null && $projectId === null) {
+            throw new InvalidArgumentException('A parent session can only post in its project room.');
+        }
+        $record = $record && $projectId !== null;
 
         $now = time();
-        $id = $this->db->table(self::TABLE)->persist([
+        $values = [
             'room_id' => $roomId,
             'sender_kind' => $senderKind,
             'sender_id' => $senderId,
@@ -118,7 +133,8 @@ class MessageModel extends Base
             'reply_to' => $replyTo,
             'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ];
+        $id = $this->storePost($values, $projectId, $session, $record);
         if ($id) {
             return (int) $id;
         }
@@ -129,6 +145,62 @@ class MessageModel extends Base
             return $existing;
         }
         throw new RuntimeException("Could not store the message in room #$roomId.");
+    }
+
+    private function storePost(array $values, ?int $projectId, ?string $session, bool $record): int|false
+    {
+        $replay = fn () => $values['client_msg_id'] === null ? null : $this->findByClientMsgId(
+            $values['room_id'], $values['sender_kind'], $values['sender_id'], $values['client_msg_id']
+        );
+        if ($session === null && ($existing = $replay()) !== null) {
+            return $existing;
+        }
+
+        // An unavailable optional roster can trigger PicoDb's transaction rollback on query errors.
+        $agents = $record ? $this->rosterAgentIds() : [];
+        $pdo = $this->db->getConnection();
+        $ownsTransaction = ($record || $session !== null) && ! $pdo->inTransaction();
+        if ($ownsTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $slots = new ParentSlotModel($this->container);
+            if ($session !== null) {
+                $slots->assertCanPost($projectId, $values['sender_id'], $session, $values['created_at']);
+            }
+            $existing = $session === null ? null : $replay();
+            $id = $existing ?? (int) $this->db->table(self::TABLE)->persist($values);
+            if ($id && $existing === null && $record) {
+                $primary = $agents === [] ? null : $slots->primaryUserId($projectId);
+                (new InboxModel($this->container))->recordPost($id, $agents, $primary);
+            }
+            if ($ownsTransaction && $id) {
+                $pdo->commit();
+            } elseif ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return $id ?: false;
+        } catch (Throwable $error) {
+            if ($ownsTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $error;
+        }
+    }
+
+    /** InboxModel narrows these roster IDs to users who can view this project. */
+    private function rosterAgentIds(): array
+    {
+        $key = ParticipantResolver::ROSTER_OVERRIDE;
+        $class = $this->container->offsetExists($key) ? (string) $this->container[$key] : AgentTable::class;
+        if (! class_exists($class)) {
+            return [];
+        }
+        try {
+            return array_column((new $class($this->container))->getAll(), 'agent_user_id');
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**
