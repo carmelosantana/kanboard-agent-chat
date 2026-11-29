@@ -189,6 +189,7 @@ function testDoorbell(): void
             mkdir("$dir/$user-state");
             $addresses[$user] = "$host:$localPort";
             file_put_contents("$dir/$user", "$user-token\n");
+            chmod("$dir/$user", 0600);
             if ($user === 'bob') {
                 file_put_contents("$dir/$user-state/orchestrator", 'old-parent');
                 touch("$dir/$user-state/orchestrator", time() - 3601);
@@ -312,6 +313,7 @@ function testInstall(): void
         foreach (['alice' => '127.0.0.1', 'bob' => '127.0.0.2'] as $agent => $host) {
             $tokenFile = "$dir/$agent-token";
             file_put_contents($tokenFile, "$agent-secret");
+            chmod($tokenFile, 0600);
             $process = proc_open([$installer, $agent, $tokenFile, 'http://127.0.0.1:8196', $host], [], $pipes, null, [
                 'PATH' => getenv('PATH'), 'HOME' => $dir, 'XDG_CONFIG_HOME' => $dir,
             ]);
@@ -326,5 +328,64 @@ function testInstall(): void
         @rmdir("$dir/systemd/user");
         @rmdir("$dir/systemd");
         @rmdir($dir);
+    }
+}
+
+function testUnsafeConfig(): void
+{
+    $dir = tempDirectory();
+    $entry = dirname(__DIR__).'/doorbell.php';
+    $installer = dirname(__DIR__).'/install.sh';
+    $token = "$dir/token";
+    file_put_contents($token, 'agent-secret');
+    $listener = stream_socket_server('tcp://127.0.0.1:0');
+    $port = explode(':', stream_socket_get_name($listener, false))[1];
+    $defaults = [
+        'DOORBELL_AGENT' => 'alice', 'DOORBELL_TOKEN_FILE' => $token, 'DOORBELL_PORT' => $port,
+        'DOORBELL_KANBOARD' => 'http://127.0.0.2:8196', 'DOORBELL_STREAM_URL' => 'https://hub.example.test/v1/events',
+    ];
+    try {
+        foreach ([
+            ['board cleartext', ['DOORBELL_KANBOARD' => 'http://board.example.test']],
+            ['stream cleartext', ['DOORBELL_STREAM_URL' => 'http://hub.example.test/v1/events']],
+            ['group-readable token', []],
+            ['world-readable token', []],
+        ] as [$name, $overrides]) {
+            chmod($token, match ($name) {
+                'group-readable token' => 0640,
+                'world-readable token' => 0604,
+                default => 0600,
+            });
+            $config = $overrides + $defaults;
+            $process = proc_open([PHP_BINARY, $entry], [2 => ['file', "$dir/error", 'w']], $pipes, null, $config);
+            try {
+                $error = hookResult([$process, "$dir/error"], 1, 0.4);
+                check(!str_contains($error, 'cannot listen'), 'rejected only because the fixture occupied the port');
+            } catch (RuntimeException $error) {
+                throw new RuntimeException("$name accepted by the doorbell: ".$error->getMessage(), previous: $error);
+            } finally {
+                proc_terminate($process);
+                proc_close($process);
+            }
+
+            if ($name !== 'stream cleartext') {
+                $process = proc_open([$installer, 'alice', $token, $config['DOORBELL_KANBOARD']],
+                    [1 => ['file', "$dir/unit", 'w'], 2 => ['file', "$dir/error", 'w']], $pipes, null,
+                    ['PATH' => getenv('PATH'), 'HOME' => $dir, 'XDG_CONFIG_HOME' => $dir]);
+                check(proc_close($process) === 2, "$name accepted by the installer");
+                check(!is_dir("$dir/systemd"), 'rejected install wrote no unit');
+            }
+        }
+    } finally {
+        fclose($listener);
+        foreach (glob("$dir/systemd/user/*.service") as $unit) {
+            unlink($unit);
+        }
+        @rmdir("$dir/systemd/user");
+        @rmdir("$dir/systemd");
+        foreach (glob("$dir/*") as $file) {
+            unlink($file);
+        }
+        rmdir($dir);
     }
 }

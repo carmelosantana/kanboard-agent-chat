@@ -76,6 +76,9 @@ final class EventStream
                 return $this->consume($bytes);
             },
         ]);
+        if (strtolower((string) parse_url($this->url, PHP_URL_SCHEME)) === 'http') {
+            curl_setopt($this->connection, CURLOPT_PROXY, '');
+        }
         curl_multi_add_handle($this->multi, $this->connection);
     }
 

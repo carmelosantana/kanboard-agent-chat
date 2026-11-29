@@ -16,15 +16,14 @@ host=${4:-127.0.0.1}
 php_bin=$(command -v php)
 entry=$(realpath -e -- "$(dirname -- "$0")/doorbell.php")
 
-if [[ ! $agent =~ ^[A-Za-z0-9_.-]+$ || ! -f $token_file || ! -r $token_file ||
-      ! $kanboard =~ ^https?://[^[:space:]?#]+$ ||
-      ! $host =~ ^127\.([0-9]{1,3}\.){2}[0-9]{1,3}$ ]]; then
-    echo "doorbell: supply an agent name, readable token file, Kanboard URL and IPv4 loopback address" >&2
-    exit 2
-fi
 # shellcheck disable=SC2016
-if ! "$php_bin" -r 'exit(extension_loaded("curl") && filter_var($argv[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? 0 : 1);' "$host"; then
-    echo "doorbell: need PHP cURL and a valid IPv4 loopback address" >&2
+if [[ ! $agent =~ ^[A-Za-z0-9_.-]+$ || $host != 127.* ]] || ! "$php_bin" -r '
+    require $argv[1];
+    exit(extension_loaded("curl") && filter_var($argv[2], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+        && AgentChat\Doorbell\Config::readToken($argv[3]) !== null
+        && AgentChat\Doorbell\Config::validUrl($argv[4]) ? 0 : 1);
+' -- "${entry%/*}/lib/Config.php" "$host" "$token_file" "$kanboard"; then
+    echo "doorbell: need PHP cURL, an agent name, a private token file, an HTTPS or loopback URL, and an IPv4 loopback listener" >&2
     exit 2
 fi
 

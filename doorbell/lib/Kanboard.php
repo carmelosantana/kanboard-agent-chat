@@ -56,6 +56,9 @@ final class Kanboard
             CURLOPT_TIMEOUT => 5,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
         ]);
+        if (strtolower((string) parse_url($this->base, PHP_URL_SCHEME)) === 'http') {
+            curl_setopt($request, CURLOPT_PROXY, '');
+        }
         $response = curl_exec($request);
         return [curl_getinfo($request, CURLINFO_RESPONSE_CODE), json_decode((string) $response, true)];
     }
