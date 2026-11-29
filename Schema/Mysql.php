@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 3;
+const VERSION = 4;
 
 // utf8mb4 (not core's utf8) so chat text keeps emoji; opaque ids (client_msg_id, source, external_id)
 // use utf8mb4_bin so UNIQUE matches exactly, as on SQLite and Postgres. TEXT columns carry no DEFAULT.
@@ -125,4 +125,25 @@ function version_3($pdo)
         KEY agentchat_inbox_pending_idx (user_id, acked, message_id),
         KEY agentchat_inbox_task_idx (user_id, task_state, message_id)
     ) ENGINE=InnoDB CHARSET=utf8mb4');
+}
+
+function version_4($pdo)
+{
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_leases (
+        id INTEGER PRIMARY KEY AUTO_INCREMENT,
+        user_id INTEGER NOT NULL,
+        repo TEXT NOT NULL,
+        paths MEDIUMTEXT NOT NULL,
+        reason TEXT NOT NULL,
+        idem_key VARCHAR(200) NULL,
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        released_at BIGINT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+        KEY agentchat_leases_live_idx (released_at, expires_at)
+    ) ENGINE=InnoDB CHARSET=utf8mb4');
+
+    // One row serializes the overlap check and insert, including the first lease.
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_lease_lock (id INTEGER PRIMARY KEY) ENGINE=InnoDB CHARSET=utf8mb4');
+    $pdo->exec('INSERT IGNORE INTO agentchat_lease_lock (id) VALUES (1)');
 }

@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 3;
+const VERSION = 4;
 
 // UNIQUE keys are named indexes, never inline constraints: SQLite cannot drop an inline UNIQUE
 // without rebuilding the table, and rebuilding a parent table inside Kanboard's migration
@@ -130,4 +130,25 @@ function version_3($pdo)
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_message_idx ON agentchat_inbox(message_id)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_pending_idx ON agentchat_inbox(user_id, acked, message_id)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_inbox_task_idx ON agentchat_inbox(user_id, task_state, message_id)');
+}
+
+function version_4($pdo)
+{
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_leases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        repo TEXT NOT NULL,
+        paths TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        idem_key VARCHAR(200) NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        released_at INTEGER NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_leases_live_idx ON agentchat_leases(released_at, expires_at)');
+
+    // One row serializes the overlap check and insert, including the first lease.
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_lease_lock (id INTEGER PRIMARY KEY)');
+    $pdo->exec('INSERT OR IGNORE INTO agentchat_lease_lock (id) VALUES (1)');
 }
