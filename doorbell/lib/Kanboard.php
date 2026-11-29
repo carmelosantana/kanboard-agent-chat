@@ -1,0 +1,62 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AgentChat\Doorbell;
+
+final class Kanboard
+{
+    public function __construct(
+        private readonly string $base,
+        private readonly string $authorization,
+    ) {}
+
+    public function ticket(): ?string
+    {
+        [$status, $result] = $this->post('/realtime/ticket', null, 500);
+        $ticket = $result['ticket'] ?? null;
+        return $status === 200 && is_string($ticket) && $ticket !== '' ? $ticket : null;
+    }
+
+    public function tool(string $name, array $arguments): array
+    {
+        [$status, $reply] = $this->post('/mcp', [
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/call',
+            'params' => ['name' => $name, 'arguments' => $arguments],
+        ], 200);
+        if ($status === 401 || $status === 403) {
+            return [401, ['error' => 'Kanboard refused the credential']];
+        }
+        $result = $reply['result'] ?? null;
+        if ($status !== 200 || !is_array($result)) {
+            return [503, ['error' => 'Kanboard tool unavailable']];
+        }
+        $text = $result['content'][0]['text'] ?? '';
+        $data = $result['structuredContent'] ?? json_decode($text, true);
+        if ($result['isError'] ?? false) {
+            return [$name === 'chat_write' ? 409 : 503, ['error' => $data['message'] ?? ($text ?: 'Kanboard tool refused the request')]];
+        }
+        if (!is_array($data)) {
+            return [503, ['error' => 'Invalid Kanboard tool response']];
+        }
+        return [200, $data];
+    }
+
+    private function post(string $route, ?array $body, int $timeout): array
+    {
+        $request = curl_init($this->base.$route);
+        curl_setopt_array($request, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR),
+            CURLOPT_HTTPHEADER => ["Authorization: $this->authorization", 'Content-Type: application/json', 'Accept: application/json, text/event-stream'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT_MS => $timeout,
+            CURLOPT_TIMEOUT_MS => $timeout,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+        ]);
+        $response = curl_exec($request);
+        return [curl_getinfo($request, CURLINFO_RESPONSE_CODE), json_decode((string) $response, true)];
+    }
+}
