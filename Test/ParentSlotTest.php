@@ -113,7 +113,54 @@ class ParentSlotTest extends Base
         $this->assertSame($delivery, $inbox->readInbox($this->agent, [$this->project], ifRing: true));
     }
 
-    public function testMissingAgentsDoesNotTreatThePrimaryAgentAsALead(): void
+    public function testOnlyThePrimaryAgentsMentionOpensAReringTask(): void
+    {
+        if (! class_exists(AgentTable::class)) {
+            $this->markTestSkipped('Agents is not installed');
+        }
+        AgentsRosterFixture::create($this->container['db']->getConnection());
+        $roster = new AgentTable($this->container);
+        $other = $this->member('other-agent');
+        $recipient = $this->member('recipient');
+        $slots = new ParentSlotModel($this->container);
+        foreach ([$this->agent => 'primary', $other => 'other', $recipient => 'recipient'] as $userId => $session) {
+            $roster->adopt($this->human, $userId, 'codex');
+            $slots->claim($this->project, $userId, $session);
+        }
+
+        $primaryPost = $this->post($this->agent, 'agent', '@recipient status?', ['sender_session' => 'primary']);
+        $otherPost = $this->post($other, 'agent', '@recipient status?', ['sender_session' => 'other']);
+
+        $now = (int) (new MessageModel($this->container))->getById($otherPost)['created_at'];
+        $delivery = $slots->readInbox($recipient, 'recipient', now: $now + 15);
+        $this->assertSame([$primaryPost, $otherPost], array_column($delivery['messages'], 'id'));
+        $this->assertSame([true, true], array_column($delivery['messages'], 'ring'));
+        $this->assertSame([$primaryPost], array_column($delivery['open'], 'message_id'));
+        $this->assertSame([$primaryPost], array_column($delivery['reminders'], 'message_id'));
+    }
+
+    public function testSaveReturnsOnlyNewlyRungRecipients(): void
+    {
+        if (! class_exists(AgentTable::class)) {
+            $this->markTestSkipped('Agents is not installed');
+        }
+        AgentsRosterFixture::create($this->container['db']->getConnection());
+        $roster = new AgentTable($this->container);
+        $roster->adopt($this->human, $this->agent, 'codex');
+        $roster->adopt($this->human, $this->member('unmentioned'), 'claude');
+
+        $messages = new MessageModel($this->container);
+        $sender = new Participant('human', (string) $this->human, 'human');
+        $parts = [new TextPart('text', '@agent status?')];
+        $opts = ['client_msg_id' => 'post-with-rings'];
+        $saved = $messages->createWithRings($this->room, $sender, $parts, $opts);
+
+        $this->assertSame([$this->agent], $saved['rang']);
+        $this->assertSame(['id' => $saved['id'], 'rang' => []], $messages->createWithRings($this->room, $sender, $parts, $opts));
+        $this->assertSame($saved['id'], $messages->create($this->room, $sender, $parts, $opts));
+    }
+
+    public function testMissingAgentsProducesNoDeliveriesToProjectMembers(): void
     {
         $this->container[ParticipantResolver::ROSTER_OVERRIDE] = '\\No\\Such\\Roster';
         $slots = new ParentSlotModel($this->container);

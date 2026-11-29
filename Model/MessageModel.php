@@ -58,19 +58,26 @@ class MessageModel extends Base
         return null;
     }
 
+    /** Stores a message and returns its id. @see self::createWithRings() */
+    public function create(int $roomId, Participant $p, array $parts, array $opts = []): int
+    {
+        return $this->createWithRings($roomId, $p, $parts, $opts)['id'];
+    }
+
     /**
-     * Stores a message and returns its id. Human and agent bodies must pass validateBody();
+     * Stores a message and returns its id and newly rung user IDs. Human and agent bodies must pass validateBody();
      * bot and system messages may start empty (a bot draft is filled by update()).
      * A client_msg_id already used by the same sender in the same room returns that message's
-     * id and changes nothing.
+     * id with an empty rang list.
      *
      * @param list<Part> $parts
      * Pass sender_session for agent posts on the session-based chat surface. The legacy room
      * API and browser composer use their existing Kanboard user authentication.
      *
      * @param array{client_msg_id?: string, visibility?: string, private_to?: int, task_id?: int, reply_to?: int, status?: string, metadata?: array, sender_session?: string} $opts
+     * @return array{id: int, rang: list<int>}
      */
-    public function create(int $roomId, Participant $p, array $parts, array $opts = []): int
+    public function createWithRings(int $roomId, Participant $p, array $parts, array $opts = []): array
     {
         if ($unknown = array_diff(array_keys($opts), self::OPTIONS)) {
             throw new InvalidArgumentException('Unknown message option: '.implode(', ', $unknown).'.');
@@ -134,26 +141,27 @@ class MessageModel extends Base
             'created_at' => $now,
             'updated_at' => $now,
         ];
-        $id = $this->storePost($values, $projectId, $session, $record);
-        if ($id) {
-            return (int) $id;
+        $saved = $this->storePost($values, $projectId, $session, $record);
+        if ($saved !== null) {
+            return $saved;
         }
         // Lost a race on agentchat_messages_client_msg_uidx: the other request's row stands.
         // Bot and system rows have sender_id NULL, which that index never compares equal, so
         // for them the lookup before the insert is the only dedupe (accepted: they are server-driven).
         if ($clientMsgId !== null && ($existing = $this->findByClientMsgId($roomId, $senderKind, $senderId, $clientMsgId)) !== null) {
-            return $existing;
+            return ['id' => $existing, 'rang' => []];
         }
         throw new RuntimeException("Could not store the message in room #$roomId.");
     }
 
-    private function storePost(array $values, ?int $projectId, ?string $session, bool $record): int|false
+    /** @return array{id: int, rang: list<int>}|null */
+    private function storePost(array $values, ?int $projectId, ?string $session, bool $record): ?array
     {
         $replay = fn () => $values['client_msg_id'] === null ? null : $this->findByClientMsgId(
             $values['room_id'], $values['sender_kind'], $values['sender_id'], $values['client_msg_id']
         );
         if ($session === null && ($existing = $replay()) !== null) {
-            return $existing;
+            return ['id' => $existing, 'rang' => []];
         }
 
         // An unavailable optional roster can trigger PicoDb's transaction rollback on query errors.
@@ -170,16 +178,17 @@ class MessageModel extends Base
             }
             $existing = $session === null ? null : $replay();
             $id = $existing ?? (int) $this->db->table(self::TABLE)->persist($values);
+            $rang = [];
             if ($id && $existing === null && $record) {
                 $primary = $agents === [] ? null : $slots->primaryUserId($projectId);
-                (new InboxModel($this->container))->recordPost($id, $agents, $primary);
+                $rang = (new InboxModel($this->container))->recordPost($id, $agents, $primary);
             }
             if ($ownsTransaction && $id) {
                 $pdo->commit();
             } elseif ($ownsTransaction && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
-            return $id ?: false;
+            return $id ? ['id' => $id, 'rang' => $rang] : null;
         } catch (Throwable $error) {
             if ($ownsTransaction && $pdo->inTransaction()) {
                 $pdo->rollBack();

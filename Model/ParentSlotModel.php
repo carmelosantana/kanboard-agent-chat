@@ -130,6 +130,8 @@ final class ParentSlotModel extends Base
 
     private static function sessionId(string|array $session): string
     {
+        // Real Codex hooks supply session_id, which takes precedence. A turn_id changes each turn,
+        // so a turn_id-only claim can get "slot held" from its own previous turn.
         $id = is_string($session) ? $session : ($session['session_id'] ?? $session['turn_id'] ?? null);
         if (! is_string($id) || $id === '' || strlen($id) > 200 || str_contains($id, "\0") || ! mb_check_encoding($id, 'UTF-8')) {
             throw new InvalidArgumentException('A session ID of 1–200 bytes is required.');
