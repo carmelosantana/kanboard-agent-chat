@@ -9,10 +9,12 @@ final class Doorbell
     private const REQUEST_LIMIT = 16384;
     private const CLIENT_LIMIT = 64;
     private const RERING_SECONDS = 15;
+    private const PARENT_FRESHNESS_SECONDS = 3600;
 
     private array $clients = [];
     private ?int $waiter = null;
     private string $session;
+    private int $sessionSeenAt = 0;
     private array $primaries = [];
     private bool $checkInbox = false;
     private ?float $reminderAt = null;
@@ -27,6 +29,9 @@ final class Doorbell
     ) {
         $this->guard = new WakeGuard($agent);
         $this->session = $stateFile !== null && is_file($stateFile) ? trim((string) file_get_contents($stateFile)) : '';
+        if ($this->session !== '') {
+            $this->sessionSeenAt = (int) @filemtime($stateFile);
+        }
     }
 
     public function serve($server): never
@@ -139,23 +144,35 @@ final class Doorbell
         parse_str($query, $params);
 
         if ($method === 'GET' && $path === '/inbox') {
-            $session = $params['session'] ?? null;
-            if ($this->session === '' || $session !== $this->session) {
+            // TODO(Tasks 9–10): Sync orchestrator state with Kanboard and forward title, cwd and cfg.
+            $session = $params['session'] ?? '';
+            if (!is_string($session) || strlen($session) > 200 || str_contains($session, "\0")) {
+                $this->respond($id, 400, ['error' => 'invalid session ID']);
+                return;
+            }
+            if ($session !== '' && $session !== $this->session && $this->hasFreshParent()) {
                 $this->respond($id, 409, ['error' => 'session is not the orchestrator']);
                 return;
+            }
+            if ($this->session !== '' && $session === $this->session && $this->sessionSeenAt !== time()) {
+                $this->sessionSeenAt = time();
+                if ($this->stateFile !== null) {
+                    @touch($this->stateFile, $this->sessionSeenAt);
+                }
             }
             $ack = ($params['ack'] ?? '') === '1';
             $wait = is_string($params['wait'] ?? null) ? min(120, (int) $params['wait']) : 0;
             if ($wait > 0) {
                 $this->supersede();
                 $this->waiter = $id;
+                $this->clients[$id]['session'] = $session;
                 $this->clients[$id]['ack'] = $ack;
                 $this->clients[$id]['ring'] = ($params['ring'] ?? '') === '1';
                 $this->clients[$id]['until'] = $now + $wait;
                 $this->wake($now);
                 return;
             }
-            [$status, $inbox] = $this->inbox($ack);
+            [$status, $inbox] = $this->inbox($session, $ack);
             if ($status === 200) {
                 $this->scheduleReminder($inbox, $now);
             }
@@ -193,7 +210,7 @@ final class Doorbell
             }
             $this->primaries["project:$project"] = $data['primary'] ?? null;
         }
-        if (($project === null || $this->session === '') && $this->session !== $session) {
+        if ($project === null || $this->session === $session || !$this->hasFreshParent()) {
             if ($this->stateFile !== null) {
                 $temp = $this->stateFile.'.tmp';
                 if (@file_put_contents($temp, $session) === false || !@rename($temp, $this->stateFile)) {
@@ -201,9 +218,12 @@ final class Doorbell
                     return;
                 }
             }
-            $this->supersede();
+            if ($this->session !== $session) {
+                $this->supersede();
+                $this->reminderAt = null;
+            }
             $this->session = $session;
-            $this->reminderAt = null;
+            $this->sessionSeenAt = time();
         }
         $this->respond($id, 200, $data);
     }
@@ -215,9 +235,14 @@ final class Doorbell
         }
     }
 
-    private function inbox(bool $ack): array
+    private function hasFreshParent(): bool
     {
-        [$status, $data] = $this->board->tool('read_inbox', ['session' => $this->session, 'ack' => $ack]);
+        return $this->session !== '' && $this->sessionSeenAt > time() - self::PARENT_FRESHNESS_SECONDS;
+    }
+
+    private function inbox(string $session, bool $ack): array
+    {
+        [$status, $data] = $this->board->tool('read_inbox', ['session' => $session, 'ack' => $ack]);
         return [$status, $status === 200 ? array_intersect_key($data, self::emptyInbox()) + self::emptyInbox() : $data];
     }
 
@@ -229,7 +254,7 @@ final class Doorbell
         $time = (int) $now;
 
         // Peek first: a recovery read with only chatter or suppressed rings must not ack it.
-        [$status, $inbox] = $this->inbox(false);
+        [$status, $inbox] = $this->inbox($client['session'], false);
         if ($status !== 200) {
             $this->checkInbox = true;
             $this->respond($id, $status, $inbox);
@@ -243,7 +268,7 @@ final class Doorbell
         }
 
         if ($client['ack']) {
-            [$status, $inbox] = $this->inbox(true);
+            [$status, $inbox] = $this->inbox($client['session'], true);
             if ($status !== 200) {
                 $this->checkInbox = true;
                 $this->respond($id, $status, $inbox);

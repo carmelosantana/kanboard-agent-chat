@@ -186,10 +186,15 @@ function testDoorbell(): void
         $processes[] = proc_open([PHP_BINARY, '-S', $board, __FILE__], [2 => ['file', "$dir/board.err", 'w']], $pipes, null, ['TEST_DIR' => $dir]);
         $localPort = explode(':', $port())[1];
         foreach (['alice' => '127.0.0.1', 'bob' => '127.0.0.2'] as $user => $host) {
+            mkdir("$dir/$user-state");
             $addresses[$user] = "$host:$localPort";
             file_put_contents("$dir/$user", "$user-token\n");
+            if ($user === 'bob') {
+                file_put_contents("$dir/$user-state/orchestrator", 'old-parent');
+                touch("$dir/$user-state/orchestrator", time() - 3601);
+            }
             $processes[] = proc_open([PHP_BINARY, $entry], [2 => ['file', "$dir/$user.err", 'w']], $pipes, null, [
-                'DOORBELL_AGENT' => $user, 'DOORBELL_TOKEN_FILE' => "$dir/$user", 'DOORBELL_KANBOARD' => "http://$board",
+                'STATE_DIRECTORY' => "$dir/$user-state", 'DOORBELL_AGENT' => $user, 'DOORBELL_TOKEN_FILE' => "$dir/$user", 'DOORBELL_KANBOARD' => "http://$board",
                 'DOORBELL_STREAM_URL' => "http://$hubUrl/v1/events", 'DOORBELL_HOST' => $host, 'DOORBELL_PORT' => $localPort,
             ]);
             $streams[$user] = sseClient($hub, $user);
@@ -200,9 +205,12 @@ function testDoorbell(): void
         answer(request($alice, '/inbox?session=parent', auth('bob')), 401);
         answer(request($addresses['bob'], '/inbox?session=parent', auth('alice')), 401);
         answer(request($alice, '/healthz', auth('alice')), 200);
+        answer(request($alice, '/inbox?session=unclaimed', auth('alice')), 200);
+        answer(request($addresses['bob'], '/inbox?session=unclaimed', auth('bob')), 200);
         $claim = answer(request($alice, '/projects/1/parent', auth('alice'), ['session' => 'parent']), 200);
         check($claim['parent']['session'] === 'parent', 'project claim returned the parent');
         check(answer(request($alice, '/leases', auth('alice')), 200) === ['leases' => []], 'lease hook response');
+        answer(request($alice, '/inbox', auth('alice')), 200);
         answer(request($alice, '/inbox?session=worker&title=Build&cwd=%2Ftmp&cfg=%2Ftmp', auth('alice')), 409);
         hookResult(startHook($dir, $alice, 'worker', $processes), 0, 1);
 
@@ -252,7 +260,8 @@ function testDoorbell(): void
 
         $before = countReads($dir, 'bob');
         $bob = $addresses['bob'];
-        answer(request($bob, '/orchestrator', auth('bob'), ['session' => 'parent']), 200);
+        answer(request($bob, '/projects/1/parent', auth('bob'), ['session' => 'parent']), 200);
+        answer(request($bob, '/inbox?session=old-parent', auth('bob')), 409);
         $waiter = request($bob, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('bob'));
         awaitReads($dir, 'bob', $before, 1);
         $queued = array_replace($message, ['to' => ['bob']]);
@@ -282,6 +291,10 @@ function testDoorbell(): void
         foreach (array_reverse($processes) as $process) {
             proc_terminate($process);
             proc_close($process);
+        }
+        foreach (glob("$dir/*-state") as $stateDir) {
+            @unlink("$stateDir/orchestrator");
+            rmdir($stateDir);
         }
         foreach (glob("$dir/*") as $file) {
             unlink($file);
