@@ -12,6 +12,7 @@ final class EventStream
 {
     private const RETRY_SECONDS = 0.25;
     private const MAX_RETRY_SECONDS = 10.0;
+    private const LOCAL_WAIT_SECONDS = 0.025;
 
     private readonly CurlMultiHandle $multi;
     private ?CurlHandle $connection = null;
@@ -27,12 +28,29 @@ final class EventStream
         $this->multi = curl_multi_init();
     }
 
+    /** Block for SSE activity and return the remaining time to wait on local sockets. */
+    public function wait(float $now, float $deadline): float
+    {
+        if ($this->connection === null) {
+            return max(0, min($deadline, $this->retryAt) - $now);
+        }
+        // PHP cannot select curl sockets and PHP streams together. Bound the curl
+        // wait so a local hook gets serviced promptly even on a quiet event stream.
+        $until = min($deadline, $now + self::LOCAL_WAIT_SECONDS);
+        $timeout = $until - $now;
+        if ($timeout <= 0 || curl_multi_select($this->multi, $timeout) > 0) {
+            return 0;
+        }
+        // Curl can return early when it has no descriptors yet.
+        return max(0, $until - hrtime(true) / 1e9);
+    }
+
     public function tick(float $now): bool
     {
         if ($this->connection === null && $now >= $this->retryAt) {
             $this->open();
             if ($this->connection === null) {
-                $this->retry($now);
+                $this->retry(hrtime(true) / 1e9);
             }
         }
         if ($this->connection !== null) {

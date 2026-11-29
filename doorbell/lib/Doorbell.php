@@ -39,17 +39,22 @@ final class Doorbell
         stream_set_blocking($server, false);
 
         while (true) {
-            $read = [$server];
+            $read = count($this->clients) < self::CLIENT_LIMIT ? [$server] : [];
             $write = [];
+            $now = self::now();
+            $deadline = $this->waiter !== null && $this->reminderAt !== null ? $this->reminderAt : INF;
             foreach ($this->clients as $client) {
+                $deadline = min($deadline, $client['until']);
                 if (isset($client['response'])) {
                     $write[] = $client['socket'];
                 } else {
                     $read[] = $client['socket'];
                 }
             }
+            $remaining = $this->events->wait($now, $deadline);
+            $microseconds = (int) ceil($remaining * 1e6);
             $except = null;
-            if (@stream_select($read, $write, $except, 0, 10000) === false) {
+            if (@stream_select($read, $write, $except, intdiv($microseconds, 1000000), $microseconds % 1000000) === false) {
                 continue;
             }
             $now = self::now();

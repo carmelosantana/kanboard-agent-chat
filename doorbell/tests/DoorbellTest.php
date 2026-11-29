@@ -199,6 +199,7 @@ function testDoorbell(): void
                 'DOORBELL_STREAM_URL' => "http://$hubUrl/v1/events", 'DOORBELL_HOST' => $host, 'DOORBELL_PORT' => $localPort,
             ]);
             $streams[$user] = sseClient($hub, $user);
+            $doorbells[$user] = $processes[array_key_last($processes)];
         }
 
         $alice = $addresses['alice'];
@@ -288,6 +289,7 @@ function testDoorbell(): void
         $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
         check($inbox['messages'] === [$chatter], 'surface acked messages when the ack batch contains no eligible ring');
         check(answer(request($alice, '/inbox?wait=1&ring=1&session=parent', auth('alice')), 200)['timeout'], 'idle waiter times out');
+        checkIdleAtCapacity($alice, $doorbells['alice']);
     } finally {
         foreach (array_reverse($processes) as $process) {
             proc_terminate($process);
@@ -302,6 +304,41 @@ function testDoorbell(): void
         }
         rmdir($dir);
     }
+}
+
+function checkIdleAtCapacity(string $address, $process): void
+{
+    $stat = '/proc/'.proc_get_status($process)['pid'].'/stat';
+    if (!is_readable($stat)) {
+        return;
+    }
+    $ticks = static function () use ($stat): int {
+        $fields = explode(' ', substr(strrchr(file_get_contents($stat), ')'), 2));
+        return (int) $fields[11] + (int) $fields[12];
+    };
+    $sockets = [];
+    try {
+        // Fill all 64 slots and leave an additional connection waiting in the accept queue.
+        for ($i = 0; $i < 65; ++$i) {
+            $socket = stream_socket_client("tcp://$address", $errno, $error, 1);
+            check(is_resource($socket), "open idle client $i: $error");
+            $sockets[] = $socket;
+            if (count($sockets) % 16 === 0) {
+                usleep(35000);
+            }
+        }
+        usleep(100000);
+        $before = $ticks();
+        usleep(400000);
+        $used = $ticks() - $before;
+        check($used < 20, "full doorbell busy-loops ($used CPU ticks in 400 ms)");
+        printf("  full listener used %d CPU ticks in 400 ms\n", $used);
+    } finally {
+        foreach ($sockets as $socket) {
+            fclose($socket);
+        }
+    }
+    answer(request($address, '/healthz', auth('alice')), 200);
 }
 
 function testInstall(): void
