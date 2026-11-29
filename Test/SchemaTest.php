@@ -5,7 +5,8 @@ use KanboardTests\units\Base;
 
 class SchemaTest extends Base
 {
-    private const TABLES = ['agentchat_rooms', 'agentchat_messages', 'agentchat_runs', 'agentchat_files', 'agentchat_knowledge'];
+    private const VERSION_1_TABLES = ['agentchat_rooms', 'agentchat_messages', 'agentchat_runs', 'agentchat_files', 'agentchat_knowledge'];
+    private const TABLES = [...self::VERSION_1_TABLES, 'agentchat_leases', 'agentchat_lease_lock'];
 
     // Every UNIQUE is a named index with the same name in all three dialects, so a later
     // version can drop it with one statement (an inline SQLite UNIQUE can only go by a table rebuild).
@@ -63,13 +64,13 @@ class SchemaTest extends Base
         $this->assertTrue($db->table('agentchat_knowledge')->insert(['external_id' => 'E1'] + $k));
         $this->assertTrue($db->table('agentchat_messages')->insert(['client_msg_id' => 'C-1'] + $msg));
 
-        foreach (self::TABLES as $t) {
+        foreach (self::VERSION_1_TABLES as $t) {
             $this->assertGreaterThan(0, $db->table($t)->count(), $t);
         }
 
         // Deleting the project removes its room (and messages, runs, files) and its knowledge.
         $db->table('projects')->eq('id', 1)->remove();
-        foreach (self::TABLES as $t) {
+        foreach (self::VERSION_1_TABLES as $t) {
             $this->assertSame(0, $db->table($t)->count(), $t);
         }
     }

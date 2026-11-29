@@ -95,4 +95,42 @@ class LeaseTest extends Base
         $this->assertSame('idempotency_key already used for other paths', $changed['error']);
         $this->assertSame($first['lease'], $changed['lease']);
     }
+
+    public function testKeylessReservationCreatesAFreshLeaseForTheSamePaths(): void
+    {
+        $first = $this->leases->reserve($this->agentA, self::REPO, ['src'], now: self::NOW);
+        $next = $this->leases->reserve($this->agentA, self::REPO, ['src'], now: self::NOW + 1);
+
+        $this->assertNotSame($first['lease']['id'], $next['lease']['id']);
+        $this->assertSame($first['lease']['expires_at'] + 1, $next['lease']['expires_at']);
+        $this->assertArrayNotHasKey('existing', $next);
+    }
+
+    public function testExplicitIdempotencyKeyReplaysTheNewestLiveLease(): void
+    {
+        $this->leases->reserve($this->agentA, self::REPO, ['src'], idempotencyKey: 'retry', now: self::NOW);
+        $latestId = (int) $this->container['db']->table(LeaseModel::TABLE)->persist([
+            'user_id' => $this->agentA,
+            'repo' => self::REPO,
+            'paths' => '["src"]',
+            'reason' => '',
+            'idem_key' => 'retry',
+            'created_at' => self::NOW + 1,
+            'expires_at' => self::NOW + 3601,
+        ]);
+
+        $replay = $this->leases->reserve($this->agentA, self::REPO, ['src'], idempotencyKey: 'retry', now: self::NOW + 2);
+
+        $this->assertTrue($replay['existing']);
+        $this->assertSame($latestId, $replay['lease']['id']);
+    }
+
+    public function testExplicitIdempotencyKeyCannotBeReusedForDifferentPaths(): void
+    {
+        $first = $this->leases->reserve($this->agentA, self::REPO, ['src', 'tests'], idempotencyKey: 'retry', now: self::NOW);
+        $changed = $this->leases->reserve($this->agentA, self::REPO, ['src', 'docs'], idempotencyKey: 'retry', now: self::NOW + 1);
+
+        $this->assertSame(['error' => 'idempotency_key already used for other paths', 'lease' => $first['lease']], $changed);
+        $this->assertSame([$first['lease']], $this->leases->listLive(self::NOW + 1));
+    }
 }

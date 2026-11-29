@@ -60,19 +60,12 @@ final class LeaseModel extends Base
         int $now
     ): array {
         $holders = [];
+        $replayRow = null;
         foreach ($this->liveRows($now) as $row) {
             if ((int) $row['user_id'] === $userId) {
-                if ($row['idem_key'] !== $idempotencyKey) {
-                    continue;
-                }
-
-                $lease = self::formatLease($row);
-                $samePaths = count($lease['paths']) === count($paths) && array_diff($lease['paths'], $paths) === [];
-                if ($lease['repo'] === $repo && $samePaths) {
-                    return ['lease' => $lease, 'existing' => true];
-                }
-                if ($idempotencyKey !== null) {
-                    return ['error' => 'idempotency_key already used for other paths', 'lease' => $lease];
+                if ($idempotencyKey !== null && $row['idem_key'] === $idempotencyKey) {
+                    // Live rows are ordered by ascending ID, so the last match is the newest.
+                    $replayRow = $row;
                 }
                 continue;
             }
@@ -82,6 +75,14 @@ final class LeaseModel extends Base
                     $holders[] = $lease;
                 }
             }
+        }
+        if ($replayRow !== null) {
+            $lease = self::formatLease($replayRow);
+            $samePaths = count($lease['paths']) === count($paths) && array_diff($lease['paths'], $paths) === [];
+            if ($lease['repo'] === $repo && $samePaths) {
+                return ['lease' => $lease, 'existing' => true];
+            }
+            return ['error' => 'idempotency_key already used for other paths', 'lease' => $lease];
         }
         if ($holders !== []) {
             return ['error' => 'leased by another agent', 'holders' => $holders];
