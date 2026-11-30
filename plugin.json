@@ -1,7 +1,7 @@
 {
     "name": "AgentChat",
     "description": "Project chat rooms for people and agents, with an AI project bot that answers from the board and the project's knowledge.",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "author": "Carmelo Santana",
     "homepage": "https://github.com/carmelosantana/kanboard-agent-chat",
     "license": "MIT",

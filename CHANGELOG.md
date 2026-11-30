@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.4.0 — 2026-11-30
 
 - Chat limits use Harbor's settings kit, with defaults, units and validation shown beside each field.
 - Chat colours follow the active Harbor preset when Harbor is installed.
