@@ -75,12 +75,14 @@ final class PanelController extends BaseController
             return;
         }
 
+        $body = $this->request->getJson();
+        if (! is_array($body) || ! is_array($body['skills'] ?? null)) {
+            $this->response->json(['error' => 'Expected a skills array.'], 400);
+            return;
+        }
+
         try {
-            $skills = $this->request->getJson()['skills'] ?? null;
-            if (! is_array($skills)) {
-                throw new InvalidArgumentException('Expected a skills array.');
-            }
-            (new AgentSessionModel($this->container))->reportSkills($userId, $skills);
+            (new AgentSessionModel($this->container))->reportSkills($userId, $body['skills']);
         } catch (InvalidArgumentException $error) {
             $this->response->json(['error' => $error->getMessage()], 400);
             return;

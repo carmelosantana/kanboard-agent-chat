@@ -242,6 +242,19 @@ class PanelControllerTest extends Base
         $this->assertForbidden(fn () => $this->skills($outsider, $agent), 'autocomplete outside project');
     }
 
+    public function testSkillReportRejectsNonArrayDecodedBodies(): void
+    {
+        $agent = $this->agent('worker');
+        $error = ['body' => ['error' => 'Expected a skills array.'], 'status' => 400];
+        $this->assertSame($error, $this->endpoint('reportSkills', 'POST', $agent, payload: 'review'));
+        $this->assertSame($error, $this->endpoint('reportSkills', 'POST', $agent, payload: ['review']));
+
+        // Even an object with a skills offset must be rejected before the offset is read.
+        $decoded = new \ArrayObject(['skills' => ['review']]);
+        $this->assertSame($error, $this->endpoint('reportSkills', 'POST', $agent, payload: $decoded));
+        $this->assertSame(['skills' => []], $this->skills($this->viewer, $agent)['body']);
+    }
+
     public function testInboxReplyHintNamesTheSendingSessionInProjectRooms(): void
     {
         $agent = $this->agent('worker');
@@ -289,19 +302,24 @@ class PanelControllerTest extends Base
         return $this->json('skills', 'GET', ['project_id' => $this->project, 'agent' => $this->container['userModel']->getById($agent)['username']]);
     }
 
-    private function endpoint(string $action, string $method, int $agent, array $params = [], array $payload = [], string $token = 'personal-token'): array
+    private function endpoint(string $action, string $method, int $agent, array $params = [], array|string|\ArrayObject $payload = [], string $token = 'personal-token'): array
     {
         $this->container['db']->table('users')->eq('id', $agent)->update(['api_access_token' => 'personal-token']);
         $user = $this->container['userModel']->getById($agent);
         return $this->json($action, $method, $params, header: 'Basic '.base64_encode($user['username'].':'.$token), payload: $payload);
     }
 
-    private function json(string $action, string $method, array $params, array $post = [], string $header = '', array $payload = []): array
+    private function json(string $action, string $method, array $params, array $post = [], string $header = '', array|string|\ArrayObject $payload = []): array
     {
-        $this->container['request'] = $this->getMockBuilder(Request::class)->onlyMethods(['getBody'])
+        $this->container['request'] = $this->getMockBuilder(Request::class)
+            ->onlyMethods($payload instanceof \ArrayObject ? ['getJson'] : ['getBody'])
             ->setConstructorArgs([$this->container, ['REQUEST_METHOD' => $method, 'HTTP_AUTHORIZATION' => $header], $params, $post, [], []])
             ->getMock();
-        $this->container['request']->method('getBody')->willReturn(json_encode($payload));
+        if ($payload instanceof \ArrayObject) {
+            $this->container['request']->method('getJson')->willReturn($payload);
+        } else {
+            $this->container['request']->method('getBody')->willReturn(json_encode($payload));
+        }
         $out = [];
         $response = $this->createMock(Response::class);
         $response->method('withHeader')->willReturnSelf();

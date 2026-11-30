@@ -157,7 +157,7 @@ function version_6($pdo)
 {
     $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_sessions (
         user_id INTEGER NOT NULL,
-        session_id TEXT NOT NULL,
+        session_id TEXT COLLATE "C" NOT NULL,
         last_seen BIGINT NOT NULL,
         PRIMARY KEY(user_id, session_id),
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -165,7 +165,7 @@ function version_6($pdo)
 
     $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_agent_preferences (
         user_id INTEGER PRIMARY KEY,
-        orchestrator_session TEXT NULL,
+        orchestrator_session TEXT COLLATE "C" NULL,
         skills TEXT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )');

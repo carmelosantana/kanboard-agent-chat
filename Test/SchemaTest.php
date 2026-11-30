@@ -6,7 +6,16 @@ use KanboardTests\units\Base;
 class SchemaTest extends Base
 {
     private const VERSION_1_TABLES = ['agentchat_rooms', 'agentchat_messages', 'agentchat_runs', 'agentchat_files', 'agentchat_knowledge'];
-    private const TABLES = [...self::VERSION_1_TABLES, 'agentchat_leases', 'agentchat_lease_lock', 'agentchat_sessions', 'agentchat_agent_preferences'];
+    private const TABLES = [
+        ...self::VERSION_1_TABLES,
+        'agentchat_inbox',
+        'agentchat_leases',
+        'agentchat_lease_lock',
+        'agentchat_parent_slots',
+        'agentchat_project_primary',
+        'agentchat_sessions',
+        'agentchat_agent_preferences',
+    ];
 
     // Every UNIQUE is a named index with the same name in all three dialects, so a later
     // version can drop it with one statement (an inline SQLite UNIQUE can only go by a table rebuild).
@@ -148,15 +157,22 @@ class SchemaTest extends Base
             $this->assertStringContainsString('function version_4', $src, $d);
             $this->assertStringContainsString('function version_5', $src, $d);
             $this->assertStringContainsString('function version_6', $src, $d);
-            foreach (self::TABLES as $t) {
-                $this->assertStringContainsString("CREATE TABLE IF NOT EXISTS $t ", $src, "$d: $t");
-            }
+            preg_match_all('/CREATE TABLE IF NOT EXISTS (agentchat_\w+) /', $src, $tables);
+            $this->assertEqualsCanonicalizing(self::TABLES, $tables[1], $d);
         }
-        $this->assertStringContainsString('USING fts5', file_get_contents(__DIR__.'/../Schema/Sqlite.php'));
+        $this->assertStringContainsString('CREATE VIRTUAL TABLE IF NOT EXISTS agentchat_knowledge_fts USING fts5', file_get_contents(__DIR__.'/../Schema/Sqlite.php'));
         $this->assertStringContainsString('FULLTEXT KEY ft_title_body (title, body)', file_get_contents(__DIR__.'/../Schema/Mysql.php'));
         $pg = file_get_contents(__DIR__.'/../Schema/Postgres.php');
         $this->assertStringContainsString('search tsvector GENERATED ALWAYS AS', $pg);
         $this->assertStringContainsString('USING GIN (search)', $pg);
+    }
+
+    public function testPostgresVersion6SessionIdsUseExactCollation(): void
+    {
+        $pg = file_get_contents(__DIR__.'/../Schema/Postgres.php');
+        $version6 = strstr($pg, 'function version_6');
+        $this->assertStringContainsString('session_id TEXT COLLATE "C" NOT NULL', $version6);
+        $this->assertStringContainsString('orchestrator_session TEXT COLLATE "C" NULL', $version6);
     }
 
     public function testVersion2IndexesTheRunLifecycleQueries(): void
