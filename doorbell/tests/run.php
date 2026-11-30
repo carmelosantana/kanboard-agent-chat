@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 require __DIR__.'/DoorbellTest.php';
+require __DIR__.'/SkillsTest.php';
 require __DIR__.'/WakeGuardTest.php';
 
 $failed = 0;
 foreach ([
     'hook and stream' => testDoorbell(...),
     'orchestrator restart cache' => testCachedOrchestrator(...),
+    'skills scan limits' => testSkillScanLimits(...),
+    'skills scan worker' => testSkillScanWorker(...),
     'wake guards' => testWakeGuard(...),
     'user units' => testInstall(...),
     'unsafe configuration' => testUnsafeConfig(...),

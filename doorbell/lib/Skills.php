@@ -19,7 +19,10 @@ final class Skills
     private ?array $reported = null;
     private bool $posting = false;
 
-    public function __construct(private readonly Kanboard $board) {}
+    public function __construct(
+        private readonly Kanboard $board,
+        private readonly ?string $workerCode = null,
+    ) {}
 
     public function offer(mixed $cfg, float $now): void
     {
@@ -80,8 +83,22 @@ final class Skills
             return;
         }
         // Filesystem lookups run in a child so a slow config directory cannot delay a wake.
-        $worker = 'require $argv[1]; echo json_encode(\AgentChat\Doorbell\Skills::scan($argv[2]));';
-        $process = proc_open([PHP_BINARY, '-r', $worker, '--', __FILE__, $cfg],
+        $worker = $this->workerCode ?? 'require $argv[1]; echo json_encode(\AgentChat\Doorbell\Skills::scan($argv[2]));';
+        $command = [PHP_BINARY, '-r', $worker, '--', __FILE__, $cfg];
+        // proc_open inherits unlisted descriptors. Close them before executing the PHP worker.
+        if (is_dir('/proc/self/fd') && is_executable('/bin/bash')) {
+            $closeDescriptors = <<<'BASH'
+                for path in /proc/self/fd/[0-9]*; do
+                    fd=${path##*/}
+                    if (( fd > 2 )); then
+                        exec {fd}>&-
+                    fi
+                done
+                exec "$@"
+                BASH;
+            $command = ['/bin/bash', '-p', '-c', $closeDescriptors, 'doorbell-skill-scan', ...$command];
+        }
+        $process = proc_open($command,
             [0 => ['file', '/dev/null', 'r'], 1 => $output, 2 => ['file', '/dev/null', 'w']], $pipes);
         if ($process === false) {
             fclose($output);
