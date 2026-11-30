@@ -91,11 +91,13 @@ final class RingModel extends Base
 
             if ($due) {
                 if ($ack) {
-                    $next = $now + self::RERING_SECONDS;
-                    $claim->execute(['open', $count + 1, $next, $userId, $id, $count]);
+                    $reringAt = $now + self::RERING_SECONDS;
+                    $claim->execute(['open', $count + 1, $reringAt, $userId, $id, $count]);
                     if ($claim->rowCount() !== 1) {
+                        $out['open'][] = $item + ['next_ring_at' => $next];
                         continue;
                     }
+                    $next = $reringAt;
                 }
                 // The hook renders the count as “re-ring N/3” alongside the original message.
                 $out['reminders'][] = $item + ['rerings' => $count + 1];

@@ -7,6 +7,7 @@ use Kanboard\Core\Security\Role;
 use Kanboard\Model\UserModel;
 use Kanboard\Plugin\AgentChat\Model\InboxModel;
 use Kanboard\Plugin\AgentChat\Model\MessageModel;
+use Kanboard\Plugin\AgentChat\Model\RingModel;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
 use KanboardTests\units\Base;
 
@@ -151,11 +152,15 @@ class InboxRingTest extends Base
     {
         $id = $this->message($this->human, 'human', $this->project, '@agent-b status?');
         $this->record($id);
-        $this->assertSame([], $this->read(self::NOW + 14, ifRing: true)['reminders']);
+        $beforeDue = $this->read(self::NOW + 14, ifRing: true);
+        $this->assertSame([], $beforeDue['reminders']);
+        $this->assertSame([self::NOW + 15], array_column($beforeDue['open'], 'next_ring_at'));
         $first = $this->read(self::NOW + 15, ifRing: true)['reminders'];
         $this->assertSame([$id], array_column($first, 'message_id'));
         $this->assertSame([1], array_column($first, 'rerings'));
-        $this->assertSame($first, $this->read(self::NOW + 15, ack: true, ifRing: true)['reminders']);
+        $acked = $this->read(self::NOW + 15, ack: true, ifRing: true);
+        $this->assertSame($first, $acked['reminders']);
+        $this->assertSame([self::NOW + 30], array_column($acked['open'], 'next_ring_at'));
         $this->assertSame([], $this->read(self::NOW + 15, ack: true, ifRing: true)['reminders']);
 
         foreach ([2, 3] as $count) {
@@ -171,6 +176,22 @@ class InboxRingTest extends Base
         $this->assertSame([], $this->read(self::NOW + 120, ack: true)['reminders']);
         $this->assertSame('unanswered', $this->container['db']->table('agentchat_inbox')
             ->eq('message_id', $id)->eq('user_id', $this->agentB)->findOneColumn('task_state'));
+    }
+
+    public function testLosingAReminderClaimKeepsTheTaskInOpen(): void
+    {
+        $id = $this->message($this->human, 'human', $this->project, '@agent-b status?');
+        $this->record($id);
+        $due = self::NOW + 15;
+        $stale = [
+            'id' => $id, 'project_id' => $this->project, 'task_state' => 'open',
+            'rerings' => 0, 'next_ring_at' => $due, 'sender_kind' => 'human',
+            'username' => 'human', 'body_text' => '@agent-b status?',
+        ];
+        $this->assertCount(1, $this->read($due, ack: true)['reminders']);
+        $lost = (new RingModel($this->container))->readTasks($this->agentB, [$stale], $due, true);
+        $this->assertSame([], $lost['reminders']);
+        $this->assertSame([$id => $due], array_column($lost['open'], 'next_ring_at', 'message_id'));
     }
 
     public function testOnlyTheRecipientPostingInTheSameRoomClosesTheTask(): void
