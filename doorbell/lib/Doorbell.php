@@ -9,6 +9,7 @@ final class Doorbell
     private const REQUEST_LIMIT = 16384;
     private const CLIENT_LIMIT = 64;
     private const PARENT_FRESHNESS_SECONDS = 3600;
+    private const INBOX_FRESHNESS_SECONDS = 1800;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -17,6 +18,7 @@ final class Doorbell
     private array $primaries = [];
     private string $inboxSession;
     private bool $checkInbox = true;
+    private ?float $lastInboxRead = null;
     private bool $refreshInbox;
     private bool $pendingDelivery = false;
     private bool $pendingRing = false;
@@ -32,6 +34,7 @@ final class Doorbell
         private readonly string $authorization,
         private readonly ?string $stateFile,
         string $agent,
+        private readonly ?\Closure $inboxClock = null,
     ) {
         $this->guard = new WakeGuard($agent);
         $this->session = $stateFile !== null && is_file($stateFile) ? trim((string) file_get_contents($stateFile)) : '';
@@ -184,6 +187,9 @@ final class Doorbell
                 }
                 $this->supersede();
                 $this->selectInbox($session);
+                if ($this->lastInboxRead === null || $this->inboxTime() - $this->lastInboxRead >= self::INBOX_FRESHNESS_SECONDS) {
+                    $this->checkInbox = true;
+                }
                 $this->waiter = $id;
                 $this->clients[$id]['ack'] = $ack;
                 $this->clients[$id]['ring'] = ($params['ring'] ?? '') === '1';
@@ -306,6 +312,7 @@ final class Doorbell
         if ($session !== $this->inboxSession) {
             $this->inboxSession = $session;
             $this->checkInbox = true;
+            $this->lastInboxRead = null;
             $this->pendingDelivery = false;
             $this->pendingRing = false;
             $this->reminderAt = null;
@@ -379,6 +386,7 @@ final class Doorbell
 
     private function remember(array $inbox, bool $acked): void
     {
+        $this->lastInboxRead = $this->inboxTime();
         $this->pendingDelivery = !$acked && $this->hasDelivery($inbox);
         $this->pendingRing = $this->pendingDelivery && $this->hasDelivery(
             (clone $this->guard)->filter($inbox, (int) self::now(), $this->primaries)
@@ -445,5 +453,10 @@ final class Doorbell
     private static function now(): float
     {
         return hrtime(true) / 1e9;
+    }
+
+    private function inboxTime(): float
+    {
+        return $this->inboxClock !== null ? ($this->inboxClock)() : self::now();
     }
 }

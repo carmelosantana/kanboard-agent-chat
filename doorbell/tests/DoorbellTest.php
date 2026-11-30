@@ -75,6 +75,19 @@ if (PHP_SAPI === 'cli-server') {
     return;
 }
 
+if (PHP_SAPI === 'cli' && isset($argv[1]) && $argv[1] === 'clock-fixture') {
+    [, , $dir, $board, $hub, $address] = $argv;
+    foreach (['CurlLoop', 'Kanboard', 'EventStream', 'WakeGuard', 'Doorbell'] as $class) {
+        require __DIR__."/../lib/$class.php";
+    }
+    $curl = new AgentChat\Doorbell\CurlLoop();
+    $api = new AgentChat\Doorbell\Kanboard("http://$board", auth('alice'), $curl);
+    $events = new AgentChat\Doorbell\EventStream($api, "http://$hub/v1/events", $curl);
+    $clock = static fn (): float => hrtime(true) / 1e9 + (int) file_get_contents("$dir/clock-offset");
+    $doorbell = new AgentChat\Doorbell\Doorbell($api, $events, $curl, auth('alice'), "$dir/alice-state/orchestrator", 'alice', $clock);
+    $doorbell->serve(stream_socket_server("tcp://$address"));
+}
+
 function tempDirectory(): string
 {
     $dir = sys_get_temp_dir().'/doorbell-test-'.bin2hex(random_bytes(6));
@@ -196,6 +209,7 @@ function testDoorbell(): void
         $hubUrl = stream_socket_get_name($hub, false);
         $processes[] = proc_open([PHP_BINARY, '-S', $board, __FILE__], [2 => ['file', "$dir/board.err", 'w']], $pipes, null, ['TEST_DIR' => $dir]);
         $localPort = explode(':', $port())[1];
+        file_put_contents("$dir/clock-offset", '0');
         foreach (['alice' => '127.0.0.1', 'bob' => '127.0.0.2'] as $user => $host) {
             mkdir("$dir/$user-state");
             $addresses[$user] = "$host:$localPort";
@@ -205,7 +219,10 @@ function testDoorbell(): void
                 file_put_contents("$dir/$user-state/orchestrator", 'old-parent');
                 touch("$dir/$user-state/orchestrator", time() - 3601);
             }
-            $processes[] = proc_open([PHP_BINARY, $entry], [2 => ['file', "$dir/$user.err", 'w']], $pipes, null, [
+            $command = $user === 'alice'
+                ? [PHP_BINARY, __FILE__, 'clock-fixture', $dir, $board, $hubUrl, $addresses[$user]]
+                : [PHP_BINARY, $entry];
+            $processes[] = proc_open($command, [2 => ['file', "$dir/$user.err", 'w']], $pipes, null, [
                 'STATE_DIRECTORY' => "$dir/$user-state", 'DOORBELL_AGENT' => $user, 'DOORBELL_TOKEN_FILE' => "$dir/$user", 'DOORBELL_KANBOARD' => "http://$board",
                 'DOORBELL_STREAM_URL' => "http://$hubUrl/v1/events", 'DOORBELL_HOST' => $host, 'DOORBELL_PORT' => $localPort,
             ]);
@@ -279,8 +296,7 @@ function testDoorbell(): void
 
         $pending = array_replace($message, ['id' => 3, 'body' => 'already waiting']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$pending]] + EMPTY_INBOX));
-        // New project slots can expose a ring queued before any hint reached this session.
-        answer(request($alice, '/projects/2/parent', auth('alice'), ['session' => 'parent']), 200);
+        file_put_contents("$dir/clock-offset", '1801');
         touch("$dir/alice-delay");
         $slowWaiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         $deadline = microtime(true) + 1;
