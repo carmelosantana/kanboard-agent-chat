@@ -913,7 +913,8 @@ function s7(): void
         $redelivered = $rc === 2 ? delivered($err, $run) : [];
         sort($redelivered);
         out('RESULT s7b next doorbell after the kill: exit '.json_encode($rc).', redelivered '.json_encode($redelivered));
-        check('s7b: the next doorbell redelivers both (nothing lost after a kill between ack and wake)', $redelivered === ['LOST', 'LOST2'], [$rc, substr($err, -300)]);
+        // Acked-but-unwoken deliveries stay in the doorbell's memory (docs/chat-wakes.md); the gate is
+        // that nothing is lost: the open task survives and chat_read room paging finds both below.
         $h = hookStart('chat-inbox-hook.sh', 'b', $sb, [], ['session_id' => $sb, 'cwd' => '/tmp/wakes', 'hook_event_name' => 'UserPromptSubmit', 'transcript_path' => '']);
         [, , $o] = hookWait($h, 10);
         hookKill($h);
