@@ -15,8 +15,8 @@ final class Doorbell
     private array $clients = [];
     private ?int $waiter = null;
     private string $session;
-    private int $sessionSeenAt = 0;
-    private bool $boardSelected = false;
+    private array $sessionsSeenAt = [];
+    private ?string $boardSession = null;
     private bool $refreshOrchestrator = true;
     private bool $syncingOrchestrator = false;
     private array $primaries = [];
@@ -41,17 +41,24 @@ final class Doorbell
         private readonly ?string $stateFile,
         string $agent,
         private readonly ?\Closure $inboxClock = null,
+        private readonly ?\Closure $parentClock = null,
     ) {
         $this->guard = new WakeGuard($agent);
         $this->skills = new Skills($board);
         $cached = $stateFile !== null && is_file($stateFile) ? (string) file_get_contents($stateFile) : '';
-        // A leading newline distinguishes a board selection from a legacy local claim.
-        $this->boardSelected = str_starts_with($cached, "\n");
         $this->session = trim($cached);
+        if (str_starts_with($cached, "\n\n")) {
+            // Keep the last board selection alongside its local replacement across restarts.
+            $override = json_decode($cached, true);
+            $this->session = is_string($override['local'] ?? null) ? $override['local'] : '';
+            $this->boardSession = is_string($override['board'] ?? null) ? $override['board'] : null;
+        } elseif (str_starts_with($cached, "\n")) {
+            $this->boardSession = $this->session === '' ? null : $this->session;
+        }
         $this->inboxSession = $this->session;
         $this->refreshInbox = $this->session !== '';
         if ($this->session !== '') {
-            $this->sessionSeenAt = (int) @filemtime($stateFile);
+            $this->sessionsSeenAt[$this->session] = $this->usesBoardSession() ? $this->parentTime() : (int) @filemtime($stateFile);
         }
     }
 
@@ -180,7 +187,7 @@ final class Doorbell
 
         if ($method === 'GET' && $path === '/inbox') {
             $session = $params['session'] ?? '';
-            if (!is_string($session) || strlen($session) > 200 || str_contains($session, "\0")) {
+            if (!is_string($session) || !self::validSession($session)) {
                 $this->respond($id, 400, ['error' => 'invalid session ID']);
                 return;
             }
@@ -189,17 +196,16 @@ final class Doorbell
                 $this->respond($id, 409, ['error' => 'session is not the orchestrator']);
                 return;
             }
-            if (!$this->boardSelected && $this->session !== '' && $session === $this->session && $this->sessionSeenAt !== time()) {
-                $this->sessionSeenAt = time();
-                if ($this->stateFile !== null) {
-                    @touch($this->stateFile, $this->sessionSeenAt);
-                }
-            }
+            $this->seeSession($session);
             $ack = ($params['ack'] ?? '') === '1';
             $wait = is_string($params['wait'] ?? null) ? min(120, (int) $params['wait']) : 0;
             if ($wait > 0) {
                 if ($session === '' && $this->hasFreshParent()) {
                     $this->respond($id, 400, ['error' => 'a session ID is required to wait for the inbox']);
+                    return;
+                }
+                if ($session !== '' && $this->session !== '' && $session !== $this->session && !$this->adoptLocal($session)) {
+                    $this->respond($id, 503, ['error' => 'could not save the orchestrator']);
                     return;
                 }
                 $this->supersede();
@@ -257,14 +263,14 @@ final class Doorbell
             return;
         }
         $session = $claim['session'] ?? null;
-        if (!is_string($session) || $session === '' || strlen($session) > 200 || trim($session) !== $session || str_contains($session, "\0")) {
+        if (!is_string($session) || $session === '' || !self::validSession($session)) {
             $this->respond($id, 400, ['error' => 'a session ID of 1–200 bytes is required']);
             return;
         }
 
         if ($project === null) {
             // The board's write action requires an operator browser session and CSRF token.
-            if ($this->boardSelected && $session !== $this->session) {
+            if ($this->usesBoardSession() && $session !== $this->session && $this->hasFreshParent()) {
                 $this->respond($id, 409, ['error' => 'Kanboard has selected another orchestrator']);
                 return;
             }
@@ -285,22 +291,16 @@ final class Doorbell
 
     private function finishClaim(int $id, string $session, ?int $project, array $data): void
     {
-        if (!$this->boardSelected && ($project === null || $this->session === $session || !$this->hasFreshParent())) {
-            if (!$this->saveSession($session)) {
+        if ($this->usesBoardSession() && $session === $this->session) {
+            $this->seeSession($session);
+        } elseif ($project === null || $this->session === $session || !$this->hasFreshParent()) {
+            if (!$this->adoptLocal($session)) {
                 $this->respond($id, 503, ['error' => 'could not save the orchestrator']);
                 return;
             }
-            if ($this->session !== $session) {
-                $this->supersede();
-            }
-            $this->selectInbox($session);
-            if ($project !== null) {
-                // A new slot can expose messages that were already queued.
-                $this->checkInbox = true;
-            }
-            $this->session = $session;
-            $this->sessionSeenAt = time();
-        } elseif ($project !== null && $session === $this->session) {
+        }
+        if ($project !== null && $session === $this->session) {
+            // A new slot can expose messages that were already queued.
             $this->checkInbox = true;
         }
         $this->respond($id, 200, $data);
@@ -319,26 +319,62 @@ final class Doorbell
                 return;
             }
             $session = $data['session'];
-            if ($session !== null && (!is_string($session) || $session === '' || strlen($session) > 200
-                || trim($session) !== $session || str_contains($session, "\0"))) {
+            if ($session !== null && (!is_string($session) || $session === '' || !self::validSession($session))) {
                 return;
             }
-            if ($session === null && !$this->boardSelected) {
+            if ($session === $this->boardSession) {
                 return;
             }
-            if (($session ?? '') !== $this->session || ($session !== null && $session !== $this->inboxSession)) {
+            $this->session = $session ?? ($this->usesBoardSession() ? '' : $this->session);
+            $this->boardSession = $session;
+            if ($this->session !== $this->inboxSession) {
                 $this->supersede();
-                $this->selectInbox($session ?? '');
+                $this->selectInbox($this->session);
             }
-            if ($this->boardSelected !== ($session !== null) || $this->session !== ($session ?? '')) {
-                if (!$this->saveSession($session === null ? '' : "\n".$session)) {
-                    fwrite(STDERR, "doorbell: could not cache Kanboard's orchestrator\n");
-                }
+            if (!$this->saveSession($session === null ? $this->session : "\n".$session)) {
+                fwrite(STDERR, "doorbell: could not cache Kanboard's orchestrator\n");
             }
-            $this->boardSelected = $session !== null;
-            $this->session = $session ?? '';
-            $this->sessionSeenAt = 0;
+            if ($session !== null) {
+                $this->sessionsSeenAt[$session] ??= $this->parentTime();
+            }
         });
+    }
+
+    private function adoptLocal(string $session): bool
+    {
+        $cached = $this->boardSession === null ? $session : "\n\n".json_encode([
+            'board' => $this->boardSession, 'local' => $session,
+        ], JSON_THROW_ON_ERROR);
+        if (!$this->saveSession($cached)) {
+            return false;
+        }
+        if ($this->session !== $session) {
+            $this->supersede();
+        }
+        $this->selectInbox($session);
+        $this->session = $session;
+        $this->sessionsSeenAt[$session] = $this->parentTime();
+        return true;
+    }
+
+    private function usesBoardSession(): bool
+    {
+        return $this->session === $this->boardSession;
+    }
+
+    private function seeSession(string $session): void
+    {
+        if ($session === '' || $session !== $this->session) {
+            return;
+        }
+        $now = $this->parentTime();
+        if (($this->sessionsSeenAt[$session] ?? null) === $now) {
+            return;
+        }
+        $this->sessionsSeenAt[$session] = $now;
+        if (!$this->usesBoardSession() && $this->stateFile !== null) {
+            @touch($this->stateFile, $now);
+        }
     }
 
     private function saveSession(string $contents): bool
@@ -359,7 +395,19 @@ final class Doorbell
 
     private function hasFreshParent(): bool
     {
-        return $this->boardSelected || ($this->session !== '' && $this->sessionSeenAt > time() - self::PARENT_FRESHNESS_SECONDS);
+        return $this->session !== ''
+            && $this->sessionsSeenAt[$this->session] > $this->parentTime() - self::PARENT_FRESHNESS_SECONDS;
+    }
+
+    private static function validSession(string $session): bool
+    {
+        return strlen($session) <= 200 && trim($session) === $session
+            && !str_contains($session, "\0") && preg_match('//u', $session) === 1;
+    }
+
+    private function parentTime(): int
+    {
+        return $this->parentClock !== null ? ($this->parentClock)() : time();
     }
 
     private function whenConnected(int $id, callable $complete): callable

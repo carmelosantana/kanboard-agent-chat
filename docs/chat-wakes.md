@@ -75,6 +75,10 @@ the arm-time read after a failure.
 fresh parent exists, leaving the parent's hook armed. The Task 7 rerun reported `superseded: no`.
 In the original run, the session-less request superseded the armed hook, which received HTTP 409 and exited 0.
 
+**Current wake requests.** The doorbell makes one inbox read plus one orchestrator read per wake from an SSE
+hint. It reads the orchestrator first so a changed selection routes the inbox read to the correct session
+before anything is acknowledged.
+
 ## Other findings
 
 - **Idle polls come from re-arms.** The hook's long-poll ends after `CHAT_DOORBELL_WAIT` (55 s) and re-arms, and
@@ -90,8 +94,11 @@ In the original run, the session-less request superseded the armed hook, which r
   stream connection, wake hints and the 30-minute safety read. A changed selection supersedes the old
   session's armed hook with 409. A project-slot claim applies to that project, so a session with a slot can
   still get 409 from the inbox when another session is the orchestrator. The doorbell uses its cached
-  selection if a lookup fails. The hook's `POST /orchestrator` makes a local claim when the board has no
-  selection. Changing the board's selection requires the operator panel.
+  selection if a lookup fails. A board-selected session stays fresh for 3600 seconds after the doorbell
+  last sees it, with an initial window when the doorbell first learns the session or restarts with it
+  cached. Once that window expires, another session can claim or arm as the local orchestrator. The
+  local replacement stays active until the board selects a different session through the operator panel
+  or the doorbell accepts a subsequent local claim.
 - **Skills autocomplete.** When a hook supplies its config directory, the doorbell scans its local skills
   and plugin cache in a background process. It sends the skill names for that agent to Kanboard when the
   list changes.

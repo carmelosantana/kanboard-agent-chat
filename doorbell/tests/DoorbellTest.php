@@ -100,7 +100,8 @@ if (PHP_SAPI === 'cli' && isset($argv[1]) && $argv[1] === 'clock-fixture') {
     $api = new AgentChat\Doorbell\Kanboard("http://$board", auth('alice'), $curl);
     $events = new AgentChat\Doorbell\EventStream($api, "http://$hub/v1/events", $curl);
     $clock = static fn (): float => hrtime(true) / 1e9 + (int) file_get_contents("$dir/clock-offset");
-    $doorbell = new AgentChat\Doorbell\Doorbell($api, $events, $curl, auth('alice'), "$dir/alice-state/orchestrator", 'alice', $clock);
+    $parentClock = static fn (): int => (int) file_get_contents("$dir/parent-time");
+    $doorbell = new AgentChat\Doorbell\Doorbell($api, $events, $curl, auth('alice'), "$dir/alice-state/orchestrator", 'alice', $clock, $parentClock);
     $doorbell->serve(stream_socket_server("tcp://$address"));
 }
 
@@ -241,6 +242,7 @@ function testDoorbell(): void
         check(str_contains(file_get_contents("$dir/board.err"), 'started'), 'fake board started');
         $localPort = explode(':', $port())[1];
         file_put_contents("$dir/clock-offset", '0');
+        file_put_contents("$dir/parent-time", (string) time());
         foreach (['alice' => '127.0.0.1', 'bob' => '127.0.0.2'] as $user => $host) {
             mkdir("$dir/$user-state");
             $addresses[$user] = "$host:$localPort";
@@ -442,6 +444,7 @@ function testDoorbell(): void
         check($afterSwitch[$before][2] === ['session' => 'new-parent', 'ack' => false], 'switch retargets the hint read without acknowledging for the old hook');
         answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 409);
         answer(request($alice, '/inbox?session=parent', auth('alice')), 409);
+        file_put_contents("$dir/parent-time", (string) ((int) file_get_contents("$dir/parent-time") + 120));
         $stderr = hookResult(startHook($dir, $alice, 'new-parent', $processes), 2, 0.3);
         check(str_contains($stderr, 'wake the new parent'), 'new orchestrator hook got the wake');
 
@@ -456,9 +459,10 @@ function testDoorbell(): void
         check(countReads($dir, 'alice') === $before + 1, 'failed lookup still uses one inbox read');
 
         unlink("$dir/alice-orchestrator-offline");
+        testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
         $before = countReads($dir, 'alice');
-        event($stream, 'epoch-12', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        event($stream, 'epoch-16', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
         awaitReads($dir, 'alice', $before, 1);
         answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 200);
         testHookSkills($dir, $alice, $processes);
@@ -477,6 +481,44 @@ function testDoorbell(): void
         }
         rmdir($dir);
     }
+}
+
+function testBoardParentExpiry(string $dir, string $address, $stream, array $message): void
+{
+    $armedAt = (int) file_get_contents("$dir/parent-time");
+    file_put_contents("$dir/parent-time", (string) ($armedAt + 3599));
+    $before = countReads($dir, 'alice');
+    $hint = ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1'];
+    event($stream, 'epoch-12', 'rang', $hint);
+    awaitReads($dir, 'alice', $before, 1);
+    answer(request($address, '/inbox?wait=5&session=replacement', auth('alice')), 409);
+    answer(request($address, '/orchestrator', auth('alice'), ['session' => 'replacement']), 409);
+
+    file_put_contents("$dir/parent-time", (string) ($armedAt + 3601));
+    $before = countReads($dir, 'alice');
+    $replacement = request($address, '/inbox?wait=5&ring=1&ack=1&session=replacement', auth('alice'));
+    stillWaiting($replacement, 'replacement armed after the board selection went stale');
+    awaitReads($dir, 'alice', $before, 1);
+    answer(request($address, '/inbox?session=new-parent', auth('alice')), 409);
+    $delivery = array_replace($message, ['id' => 1302, 'body' => 'wake the local replacement']);
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$delivery]] + EMPTY_INBOX));
+    event($stream, 'epoch-13', 'rang', $hint);
+    check(answer($replacement, 200)['messages'] === [$delivery], 'an unchanged board selection preserves the local replacement');
+    $reads = boardCalls($dir, 'alice', 'read_inbox');
+    check(end($reads)[2] === ['session' => 'replacement', 'ack' => true], 'the hint acknowledges for the replacement');
+
+    file_put_contents("$dir/alice-selected", 'board-again');
+    $before = countReads($dir, 'alice');
+    event($stream, 'epoch-14', 'rang', $hint);
+    awaitReads($dir, 'alice', $before, 1);
+    answer(request($address, '/inbox?session=replacement', auth('alice')), 409);
+    answer(request($address, '/inbox?session=board-again', auth('alice')), 200);
+    file_put_contents("$dir/parent-time", (string) ($armedAt + 7202));
+    answer(request($address, '/orchestrator', auth('alice'), ['session' => 'local-claim']), 200);
+    $before = countReads($dir, 'alice');
+    event($stream, 'epoch-15', 'rang', $hint);
+    awaitReads($dir, 'alice', $before, 1);
+    answer(request($address, '/inbox?session=board-again', auth('alice')), 409);
 }
 
 function testHookSkills(string $dir, string $address, array &$processes): void
