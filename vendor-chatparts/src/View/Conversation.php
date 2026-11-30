@@ -48,6 +48,6 @@ final class Conversation extends Component
             new Icon($this->host, 'arrow-down') . $this->e($this->host->t('Jump to latest')),
         );
 
-        return $this->tag('div', ['class' => 'cp-thread'], $log . $jump . $this->tag('div', ['class' => 'cp-sr', 'role' => 'status', 'id' => 'cp-announce']));
+        return $this->tag('div', ['class' => 'cp-thread', 'data-slot' => 'chat-thread'], $log . $jump . $this->tag('div', ['class' => 'cp-sr', 'role' => 'status', 'id' => 'cp-announce']));
     }
 }

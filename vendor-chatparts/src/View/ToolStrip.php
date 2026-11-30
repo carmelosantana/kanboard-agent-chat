@@ -40,7 +40,7 @@ final class ToolStrip extends Component
             $detail = $tool->error ?? $tool->outputSummary;
             $rows .= $this->tag(
                 'li',
-                ['class' => 'cp-tool', 'data-state' => $tool->state->value],
+                ['class' => 'cp-tool', 'data-state' => $tool->state->value, 'data-slot' => 'tool-chip', 'data-kind' => 'pill'],
                 new Icon($this->host, self::icon($tool->state))
                 . $this->tag('span', ['class' => 'cp-tool__name'], $this->e($tool->name))
                 . ($detail === null ? '' : $this->tag('span', ['class' => 'cp-tool__detail'], $this->e($detail))),

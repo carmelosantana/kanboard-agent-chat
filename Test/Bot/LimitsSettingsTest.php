@@ -30,6 +30,12 @@ class LimitsSettingsTest extends Base
         $this->assertFalse($run->executeUnadvertisedTools);
     }
 
+    public function testLimitLabelsLeaveUnitsToTheForm(): void
+    {
+        $this->assertSame('Time per answer', LimitsSettings::FIELDS[LimitsSettings::MAX_RUN_SECONDS]);
+        $this->assertSame('Answer size', LimitsSettings::FIELDS[LimitsSettings::MAX_RESPONSE_BYTES]);
+    }
+
     public function testARetryGetsOnlyTheRunTimeThatIsLeft(): void
     {
         $limits = new LimitsSettings($this->container);

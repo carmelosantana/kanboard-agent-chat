@@ -52,6 +52,21 @@ class Plugin extends Base
         $this->route->addRoute('settings/chat', 'ChatSettingsController', 'limits', 'AgentChat');
         $this->projectAccessMap->add('ChatSettingsController', ['project', 'saveProject'], Role::PROJECT_MANAGER);
         $this->applicationAccessMap->add('ChatSettingsController', ['limits', 'saveLimits'], Role::APP_ADMIN);
+        $this->hook->on('kit:modules', function (string $controller, ?string $plugin): array {
+            if ($plugin === 'AgentChat' && $controller === 'ChatSettingsController') {
+                $action = strtolower($this->router->getAction());
+                return in_array($action, ['limits', 'savelimits'], true) ? ['settings'] : [];
+            }
+            if ($plugin === 'AgentChat' && in_array($controller, ['RoomController', 'DrawerController'], true)) {
+                return ['chat'];
+            }
+            // The task page carries the drawer only where the "Ask the bot" button renders.
+            if (($plugin === null || $plugin === '') && $controller === 'TaskViewController') {
+                $task = $this->taskFinderModel->getById($this->request->getIntegerParam('task_id'));
+                return !empty($task) && $this->canAskOnTask($task) ? ['chat'] : [];
+            }
+            return [];
+        });
         $this->removeChatFilesWithProjects();
         // AiConnector's model routing picks the bot's profile (AiGate::botProfile); core's hook,
         // so this is harmless without AiConnector.
@@ -82,13 +97,19 @@ class Plugin extends Base
         $this->hook->on('template:task:sidebar:information', [
             'template' => 'AgentChat:drawer/button',
             'callable' => function (array $task): array {
-                $canAsk = (new AccessPolicy($this->container))->canAskBot((int) $this->userSession->getId(), (int) $task['project_id']);
+                $canAsk = $this->canAskOnTask($task);
                 if ($canAsk) {
                     (new KanboardHost($this->container))->registerAssets();
                 }
                 return ['agentchat_can_ask' => $canAsk];
             },
         ]);
+    }
+
+    /** The one guard for "Ask the bot" on a task page: the button and the chat kit module both use it. */
+    private function canAskOnTask(array $task): bool
+    {
+        return (new AccessPolicy($this->container))->canAskBot((int) $this->userSession->getId(), (int) $task['project_id']);
     }
 
     /**
@@ -109,7 +130,7 @@ class Plugin extends Base
     public function getPluginName(): string        { return 'AgentChat'; }
     public function getPluginDescription(): string { return t('Project chat rooms for people and agents, with an AI project bot.'); }
     public function getPluginAuthor(): string      { return 'Carmelo Santana'; }
-    public function getPluginVersion(): string     { return '0.3.0'; }
+    public function getPluginVersion(): string     { return '0.4.0'; }
     public function getPluginHomepage(): string    { return 'https://github.com/carmelosantana/kanboard-agent-chat'; }
     public function getCompatibleVersion(): string { return '>=1.2.47'; }
 }

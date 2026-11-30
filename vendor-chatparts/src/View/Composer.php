@@ -63,7 +63,7 @@ final class Composer extends Component
 
         return $this->tag(
             'form',
-            ['class' => 'cp-box', 'method' => 'post', 'action' => $action, 'enctype' => $images ? 'multipart/form-data' : null]
+            ['class' => 'cp-box', 'data-slot' => 'composer', 'data-kind' => 'pill', 'method' => 'post', 'action' => $action, 'enctype' => $images ? 'multipart/form-data' : null]
                 + ($action === null ? [] : Hx::attrs(['post' => $action, 'target' => '#cp-conversation', 'swap' => 'beforeend'])),
             $fields . $box . $controls,
         );

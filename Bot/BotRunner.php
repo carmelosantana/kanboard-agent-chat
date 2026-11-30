@@ -76,6 +76,8 @@ class BotRunner extends Base
     public const PROVIDER_OVERRIDE = 'agentchat.bot_provider';
     public const IDLE_TIMEOUT = 30.0;
     public const PROVIDER_SLACK_SECONDS = 10.0;
+    /** The ContextBudget segments AiConnector's usage event carries for a run (Purser). */
+    public const CONTEXT_KEYS = ['instructions', 'tools', 'task', 'history', 'message'];
 
     private string $streamed = '';
     private string $reasoning = '';
@@ -85,7 +87,11 @@ class BotRunner extends Base
     /** @var array<string, list<string>> provider call id => part ids awaiting a result */
     private array $awaiting = [];
 
-    public function __construct(Container $container, private readonly ?ProviderInterface $providerOverride = null)
+    /**
+     * $registry stands in for AiConnector's ProviderRegistry (tests): anything with
+     * buildProvider(?string), and withAttribution(array) from AiConnector 1.7.0.
+     */
+    public function __construct(Container $container, private readonly ?ProviderInterface $providerOverride = null, private readonly ?object $registry = null)
     {
         parent::__construct($container);
     }
@@ -112,22 +118,15 @@ class BotRunner extends Base
     }
 
     /**
-     * The provider for the project's bot: the profile AiConnector routes agentchat.bot to for
-     * the project (or the override), or null when routing has no ready profile.
+     * The profile's provider, its requests bounded by the run time limit. AiConnector 1.7.0+
+     * reports each of its requests with $attribution (for Purser); 1.4–1.6 builds it without.
      */
-    public function providerFor(int $projectId): ?ProviderInterface
+    public function provider(string $profile, array $attribution = []): ProviderInterface
     {
-        $profile = AiGate::botProfile($this->container, $projectId);
-        if ($profile === '') {
-            return null;
-        }
-        return $this->providerOverride ?? $this->provider($profile);
-    }
-
-    /** The profile's provider, its requests bounded by the run time limit. */
-    public function provider(string $profile): ProviderInterface
-    {
-        $provider = (new ProviderRegistry($this->container))->buildProvider($profile);
+        $registry = $this->registry ?? new ProviderRegistry($this->container);
+        $provider = method_exists($registry, 'withAttribution')
+            ? $registry->withAttribution($attribution)->buildProvider($profile)
+            : $registry->buildProvider($profile);
         if ($provider instanceof AbstractProvider) {
             $provider = $provider->withRequestLimits(new RequestLimits(
                 idleTimeout: self::IDLE_TIMEOUT,
@@ -171,7 +170,7 @@ class BotRunner extends Base
                 $errorCode = 'forbidden';
             } elseif ($token->isCancelled()) {
                 // Stopped before it started: outcome() reads the stop.
-            } elseif (($provider = $this->providerFor($projectId)) === null) {
+            } elseif (($profile = AiGate::botProfile($this->container, $projectId)) === '') {
                 $errorCode = 'unavailable';
             } else {
                 $taskId = $draft['visibility'] === 'private' && $draft['task_id'] ? (int) $draft['task_id'] : null;
@@ -189,6 +188,15 @@ class BotRunner extends Base
                 } else {
                     $history = $fit['history'];
                     $sourceCap = new SourceCap($fit['sources_cap'], static fn (string $text): int => $budget->tokens($text, $projectId), $sources);
+                    // Built once the fit is known: the first request's context goes with it.
+                    $provider = $this->providerOverride ?? $this->provider($profile, [
+                        'feature' => AiGate::FEATURE,
+                        'project_id' => $projectId,
+                        'task_id' => $taskId,
+                        'run_id' => $runId,
+                        'user_id' => $askerId,
+                        'context' => self::sentContext($fit['segments']),
+                    ]);
                     $model = $provider->getModel();
                     [$question, $imageBytesTokens] = $this->question($questionText, $images, $askerId, (int) $run['room_id'], $runId);
                     $limits = new LimitsSettings($this->container);
@@ -250,6 +258,19 @@ class BotRunner extends Base
         $final = $messages->toChatPartsMessage($messages->getById((int) $draft['id']));
         $sink->final($final);
         return $final;
+    }
+
+    /**
+     * The fit's segments that are tokens on the first request, by key: the sources cap and the
+     * reply reserve are budgets, not input.
+     *
+     * @param list<array{key: string, label: string, tokens: int}> $segments
+     * @return array<string, int>
+     */
+    private static function sentContext(array $segments): array
+    {
+        $tokens = array_column($segments, 'tokens', 'key');
+        return array_intersect_key($tokens, array_flip(self::CONTEXT_KEYS));
     }
 
     private function runRow(int $runId): array

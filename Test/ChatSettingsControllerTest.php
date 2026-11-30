@@ -205,7 +205,25 @@ class ChatSettingsControllerTest extends Base
             $out = $this->call('saveLimits', [], [LimitsSettings::MAX_CONCURRENT_INSTANCE => $bad] + $valid);
             $this->assertSame(400, $out['status'], "'$bad'");
             $this->assertStringContainsString('must be a whole number of 1 or more', $out['body']);
+            $this->assertStringContainsString('1 field needs fixing', $out['body']);
         }
+        $out = $this->call('saveLimits', [], [
+            LimitsSettings::MAX_RUN_SECONDS => '0',
+            LimitsSettings::MAX_RESPONSE_BYTES => '-1',
+        ] + $valid);
+        $this->assertSame(400, $out['status']);
+        $this->assertStringContainsString('Time per answer must be a whole number of 1 or more.', $out['body']);
+        $this->assertStringContainsString('Answer size must be a whole number of 1 or more.', $out['body']);
+        $this->assertStringContainsString('2 fields need fixing', $out['body']);
+        $document = \Dom\HTMLDocument::createFromString($out['body'], LIBXML_NOERROR);
+        $input = $document->querySelector('#form-'.LimitsSettings::MAX_RUN_SECONDS);
+        $this->assertSame('true', $input->getAttribute('aria-invalid'));
+        [$descriptionId, $errorId] = explode(' ', $input->getAttribute('aria-describedby'));
+        $this->assertSame('desc', $document->getElementById($descriptionId)->getAttribute('data-part'));
+        $error = $document->getElementById($errorId);
+        $this->assertSame('error', $error->getAttribute('data-part'));
+        $this->assertFalse($error->hasAttribute('hidden'));
+
         $this->assertSame(4, $limits->maxConcurrentInstance(), 'nothing saved');
         $this->assertSame(6, $limits->maxIterations(), 'nothing saved, not even the valid ones');
 

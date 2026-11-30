@@ -644,7 +644,9 @@ class BotRunnerTest extends Base
         $this->container['projectMetadataModel']->save($this->project, ['agentchat_ai_profile' => 'p1', 'aiconnector_project_profile' => 'p2']);
         $this->container['memoryCache']->flush();
 
-        $this->assertSame('claude-opus-5-5', (new BotRunner($this->container))->providerFor($this->project)->getModel());
+        $profile = \Kanboard\Plugin\AgentChat\Model\AiGate::botProfile($this->container, $this->project);
+        $this->assertSame('p2', $profile);
+        $this->assertSame('claude-opus-5-5', (new BotRunner($this->container))->provider($profile)->getModel());
     }
 
     public function testWithNoReadyRouteTheBotIsNotAvailableAndCallsNoProvider(): void
@@ -656,12 +658,191 @@ class BotRunnerTest extends Base
 
         $final = $this->runBot($runId, $provider);
 
-        $this->assertNull((new BotRunner($this->container))->providerFor($this->project));
+        $this->assertSame('', \Kanboard\Plugin\AgentChat\Model\AiGate::botProfile($this->container, $this->project));
         $this->assertSame([], $provider->calls, 'no provider call');
         $this->assertSame(MessageStatus::Error, $final->status);
         $this->assertSame('The bot is not available here.', $this->text($final));
         $this->assertSame('unavailable', json_decode($this->runRow($runId)['usage'], true)['error_code']);
         $this->assertSame(['final'], $this->eventNames());
+    }
+
+    /**
+     * A registry stand-in that hands out $provider and records each buildProvider() call as
+     * [profile, attribution]. With $attributes it has AiConnector 1.7.0's withAttribution(), which
+     * returns a clone carrying the attribution (the original stays unattributed, as in
+     * AiConnector); without it, the 1.4–1.6 API, and the attribution recorded is null. A
+     * Throwable for $provider is thrown from buildProvider() (with attribution) instead.
+     */
+    private function recordingRegistry(FakeProvider|\Throwable $provider, bool $attributes = true): object
+    {
+        $calls = new \ArrayObject();
+        return $attributes
+            ? new class($provider, $calls) {
+                private array $attribution = [];
+
+                public function __construct(private FakeProvider|\Throwable $provider, public \ArrayObject $calls)
+                {
+                }
+
+                public function withAttribution(array $attribution): static
+                {
+                    $clone = clone $this;
+                    $clone->attribution = $attribution;
+                    return $clone;
+                }
+
+                public function buildProvider(?string $profileId = null): FakeProvider
+                {
+                    $this->calls[] = [$profileId, $this->attribution];
+                    return $this->provider instanceof \Throwable ? throw $this->provider : $this->provider;
+                }
+            }
+            : new class($provider, $calls) {
+                public function __construct(private FakeProvider|\Throwable $provider, public \ArrayObject $calls)
+                {
+                }
+
+                public function buildProvider(?string $profileId = null): FakeProvider
+                {
+                    $this->calls[] = [$profileId, null];
+                    return $this->provider;
+                }
+            };
+    }
+
+    public function testRunPassesAttribution(): void
+    {
+        $task = $this->task('Fix the login page');
+        $drawer = ['visibility' => 'private', 'private_to' => $this->asker, 'task_id' => $task];
+        $this->say($this->asker, '@bot who owns this task?', $drawer);
+        $this->botSays('Nobody yet; it is unassigned.', $drawer);
+        $runId = $this->ask('@bot what is left?', $task);
+        $provider = new FakeProvider([[FakeProvider::text('Two things.')]]);
+        $registry = $this->recordingRegistry($provider);
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame('Two things.', $this->text($final));
+        $calls = $registry->calls->getArrayCopy();
+        $this->assertCount(1, $calls, 'one provider for the run');
+        [$profile, $attribution] = $calls[0];
+        $this->assertSame('p1', $profile, 'the profile routing picked');
+        $context = $attribution['context'];
+        unset($attribution['context']);
+        $this->assertSame([
+            'feature' => \Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE,
+            'project_id' => $this->project,
+            'task_id' => $task,
+            'run_id' => $runId,
+            'user_id' => $this->asker,
+        ], $attribution);
+        $this->assertSame('agentchat.bot', \Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE);
+
+        // The same fit the run makes: the drawer's task, the asker's read tools, the earlier
+        // exchange as history and the question with its author prefix.
+        $budget = new \Kanboard\Plugin\AgentChat\Bot\ContextBudget($this->container);
+        $scope = new \Kanboard\Plugin\AgentChat\Bot\AskerScope($this->container, $this->asker, $this->project, $task);
+        $tools = \Kanboard\Plugin\AgentChat\Bot\ChatAgent::readTools($scope, new \Kanboard\Plugin\AgentChat\Bot\SourceRegistry());
+        $earlier = array_slice($this->messages->privateThread($this->room, $this->asker, $task), 0, 2);
+        $this->assertSame(['@bot who owns this task?', 'Nobody yet; it is unassigned.'], array_column($earlier, 'body_text'));
+        $history = $budget->history($earlier);
+        $fit = $budget->fit($this->project, $this->asker, $this->container['taskFinderModel']->getById($task), $tools, $history, $budget->tokens('Ana: @bot what is left?', $this->project));
+        $t = array_column($fit['segments'], 'tokens', 'key');
+        $this->assertGreaterThan(0, $t['task']);
+        $this->assertGreaterThan(0, $t['history']);
+        $this->assertSame([
+            'instructions' => $t['instructions'],
+            'tools' => $t['tools'],
+            'task' => $t['task'],
+            'history' => $t['history'],
+            'message' => $t['message'],
+        ], $context, 'tokens sent on the first request only: no sources cap, no reply reserve');
+    }
+
+    public function testARoomRunHasNoTaskInItsAttribution(): void
+    {
+        $runId = $this->ask('@bot hi');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Hello.')]]));
+
+        (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        [[, $attribution]] = $registry->calls->getArrayCopy();
+        $this->assertNull($attribution['task_id']);
+        $this->assertSame($runId, $attribution['run_id']);
+    }
+
+    public function testARegistryWithoutAttributionStillRuns(): void
+    {
+        // AiConnector 1.4–1.6: no withAttribution(), so the provider is built as before.
+        $runId = $this->ask('@bot hi');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Hello.')]]), false);
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame(MessageStatus::Done, $final->status);
+        $this->assertSame('Hello.', $this->text($final));
+        $this->assertSame([['p1', null]], $registry->calls->getArrayCopy());
+    }
+
+    public function testTheImagelessRetryUsesTheSameBuiltProvider(): void
+    {
+        // One built provider per run: its usage emitter sends the context on the first report only.
+        $runId = $this->ask('@bot what is this?');
+        $this->attachToQuestion();
+        $this->container['logger'] = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $provider = new FakeProvider([new RuntimeException('400: this model does not support image input'), [FakeProvider::text('Hello.')]]);
+        $registry = $this->recordingRegistry($provider);
+
+        (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertCount(2, $provider->calls);
+        $calls = $registry->calls->getArrayCopy();
+        $this->assertCount(1, $calls, 'built once');
+        $this->assertSame(\Kanboard\Plugin\AgentChat\Model\AiGate::FEATURE, $calls[0][1]['feature']);
+    }
+
+    public function testARegistryThatThrowsEndsTheRunAsAnExceptionWithoutThePromptInTheLog(): void
+    {
+        $log = [];
+        $this->container['logger'] = new class($log) extends \Psr\Log\AbstractLogger {
+            public function __construct(private array &$log)
+            {
+            }
+
+            public function log($level, $message, array $context = array())
+            {
+                $this->log[] = (string) $message;
+            }
+        };
+        $runId = $this->ask('@bot SECRET-PROMPT what is left?');
+        $registry = $this->recordingRegistry(new RuntimeException('provider build failed'));
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertCount(1, $registry->calls, 'the build was attempted');
+        $this->assertSame(MessageStatus::Error, $final->status);
+        $this->assertSame('The bot could not answer.', $this->text($final));
+        $this->assertSame('exception', json_decode($this->runRow($runId)['usage'], true)['error_code']);
+        $this->assertSame('error', $this->runRow($runId)['status']);
+        $failed = array_values(array_filter($log, static fn (string $line): bool => str_contains($line, "bot run #$runId failed")));
+        $this->assertCount(1, $failed);
+        $this->assertStringContainsString('RuntimeException: provider build failed', $failed[0]);
+        foreach ($log as $line) {
+            $this->assertStringNotContainsString('SECRET-PROMPT', $line);
+        }
+    }
+
+    public function testWithNoReadyRouteTheRegistryBuildsNothing(): void
+    {
+        $this->container['configModel']->save(['aiconnector_key_p1' => '']);
+        $this->container['memoryCache']->flush();
+        $runId = $this->ask('@bot anyone there?');
+        $registry = $this->recordingRegistry(new FakeProvider([[FakeProvider::text('Should not be said.')]]));
+
+        $final = (new BotRunner($this->container, null, $registry))->run($runId, $this->sink());
+
+        $this->assertSame('The bot is not available here.', $this->text($final));
+        $this->assertSame([], $registry->calls->getArrayCopy(), 'no provider built');
     }
 
     public function testProviderRequestsAreHeldToTheRunTimeLimit(): void

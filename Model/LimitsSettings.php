@@ -28,11 +28,11 @@ final class LimitsSettings
         self::QUESTIONS_PER_HOUR => 'Questions per person per hour',
         self::MAX_CONCURRENT_PER_USER => 'Answers at once per person',
         self::MAX_CONCURRENT_INSTANCE => 'Answers at once on this instance',
-        self::MAX_RUN_SECONDS => 'Time per answer (seconds)',
+        self::MAX_RUN_SECONDS => 'Time per answer',
         self::MAX_ITERATIONS => 'Steps per answer',
         self::MAX_TOOL_CALLS_PER_RUN => 'Tool calls per answer',
         self::MAX_TOOL_CALLS_PER_TURN => 'Tool calls per step',
-        self::MAX_RESPONSE_BYTES => 'Answer size (bytes)',
+        self::MAX_RESPONSE_BYTES => 'Answer size',
     ];
 
     public function __construct(private $container)
