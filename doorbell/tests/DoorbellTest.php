@@ -217,6 +217,8 @@ function testDoorbell(): void
         hookResult(startHook($dir, $alice, 'worker', $processes), 0, 1);
 
         $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        answer(request($alice, '/inbox?wait=1&ring=1&ack=1', auth('alice')), 400);
+        stillWaiting($old, 'session-less wait leaves the parent armed');
         $olderHook = startHook($dir, $alice, 'parent', $processes);
         answer($old, 409);
         $before = countReads($dir, 'alice');

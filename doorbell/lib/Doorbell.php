@@ -168,6 +168,10 @@ final class Doorbell
             $ack = ($params['ack'] ?? '') === '1';
             $wait = is_string($params['wait'] ?? null) ? min(120, (int) $params['wait']) : 0;
             if ($wait > 0) {
+                if ($session === '' && $this->hasFreshParent()) {
+                    $this->respond($id, 400, ['error' => 'a session ID is required to wait for the inbox']);
+                    return;
+                }
                 $this->supersede();
                 $this->waiter = $id;
                 $this->clients[$id]['session'] = $session;
