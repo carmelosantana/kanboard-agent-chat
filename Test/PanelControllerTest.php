@@ -1,5 +1,6 @@
 <?php
 require_once 'tests/units/Base.php';
+require_once __DIR__.'/AgentsRosterFixture.php';
 
 use ChatParts\Model\Participant;
 use ChatParts\Model\Part\TextPart;
@@ -16,6 +17,7 @@ use Kanboard\Plugin\AgentChat\Model\MessageModel;
 use Kanboard\Plugin\AgentChat\Model\ParentSlotModel;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
 use Kanboard\Plugin\AgentChat\Plugin;
+use Kanboard\Plugin\Agents\Model\AgentTable;
 use KanboardTests\units\Base;
 
 class PanelControllerTest extends Base
@@ -32,6 +34,8 @@ class PanelControllerTest extends Base
         $this->container['logger'] = $this->createMock(\Psr\Log\LoggerInterface::class);
         (new Plugin($this->container))->initialize();
         (new SchemaHandler($this->container))->loadSchema('AgentChat');
+
+        AgentsRosterFixture::create($this->container['db']->getConnection());
 
         $this->project = (int) $this->container['projectModel']->create(['name' => 'Operators']);
         $this->otherProject = (int) $this->container['projectModel']->create(['name' => 'Other project']);
@@ -122,25 +126,197 @@ class PanelControllerTest extends Base
     public function testNonMemberCannotReadPanels(): void
     {
         $outsider = $this->member('outsider', $this->otherProject);
-        foreach (['presence', 'tasks', 'leases'] as $tab) {
+        foreach (['presence', 'tasks', 'leases', 'team'] as $tab) {
             try {
                 $this->fragment($tab, $outsider);
                 $this->fail("A non-member must get 403 for $tab");
             } catch (AccessForbiddenException $e) {
-                // Kanboard maps AccessForbiddenException to HTTP 403.
+                $this->addToAssertionCount(1);
             }
         }
     }
 
-    public function testRoomMountsOneCollapsedDrawerWithAllThreeTabs(): void
+    public function testRoomMountsOneCollapsedDrawerWithAllFourTabs(): void
     {
         $html = $this->render(RoomController::class, $this->viewer);
         $this->assertSame(1, substr_count($html, 'data-agentchat-panels='));
         $this->assertStringContainsString('aria-expanded="false" aria-controls="cp-drawer"', $html);
-        foreach (['Presence', 'Tasks', 'Leases'] as $tab) {
+        foreach (['Presence', 'Tasks', 'Leases', 'Team'] as $tab) {
             $this->assertStringContainsString('>'.$tab.'</button>', $html);
         }
         $this->assertStringContainsString('Assets/panels.js', $html);
+    }
+
+    public function testOperatorActionsKeepParentPrimaryAndOrchestratorIndependent(): void
+    {
+        $manager = $this->member('manager', role: Role::PROJECT_MANAGER);
+        $agent = $this->agent('worker');
+        $lead = $this->agent('lead');
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $lead, 'lead-session');
+        $slots->claim($this->project, $agent, 'current');
+        $this->assertSame([], $slots->readInbox($agent, 'next')['messages']);
+
+        $html = $this->fragment('presence', $manager);
+        foreach (['next', 'Switch', 'Make primary', 'Make orchestrator'] as $label) {
+            $this->assertStringContainsString($label, $html);
+        }
+        $this->assertStringNotContainsString('Make orchestrator', $this->fragment('presence'));
+
+        $this->assertSame(200, $this->operator('switch', $manager, $agent, 'next')['status']);
+        $this->assertSame('next', $slots->claim($this->project, $agent, 'current')['parent']['session']);
+        $this->assertSame($lead, $slots->primaryUserId($this->project));
+        $this->assertNull($this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
+        $this->assertSame(200, $this->operator('makePrimary', $manager, $agent, 'next')['status']);
+        $this->assertSame($agent, $slots->primaryUserId($this->project));
+
+        $this->assertSame(200, $this->operator('makeOrchestrator', $manager, $agent, 'next')['status']);
+        $this->assertSame('next', $this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
+        $admin = (int) $this->container['userModel']->create(['username' => 'site-admin', 'role' => Role::APP_ADMIN]);
+        $this->assertSame(200, $this->operator('makeOrchestrator', $admin, $agent, 'current')['status']);
+        $this->assertSame('current', $this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
+        $this->assertNull($this->endpoint('orchestrator', 'GET', $lead, ['user_id' => $agent])['body']['session']);
+        $this->assertSame('next', $slots->claim($this->project, $agent, 'current')['parent']['session']);
+        $this->assertSame($agent, $slots->primaryUserId($this->project));
+
+        $this->assertSame(401, $this->endpoint('orchestrator', 'GET', $agent, token: 'incorrect')['status']);
+        $this->assertSame(405, $this->endpoint('orchestrator', 'POST', $agent, payload: ['session' => 'next'])['status']);
+    }
+
+    public function testOperatorActionsRejectAgentsMembersNonmembersAndForgedRequests(): void
+    {
+        $agent = $this->agent('holding-manager', Role::PROJECT_MANAGER);
+        $member = $this->member('member');
+        $outsider = $this->member('outsider', $this->otherProject, Role::PROJECT_MANAGER);
+        $manager = $this->member('manager', role: Role::PROJECT_MANAGER);
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $agent, 'current');
+        $slots->readInbox($agent, 'next');
+
+        foreach (['switch', 'makePrimary', 'makeOrchestrator'] as $action) {
+            foreach ([$agent, $member, $outsider] as $actor) {
+                $this->assertForbidden(fn () => $this->operator($action, $actor, $agent, 'next'), "$action by $actor");
+            }
+            $this->assertForbidden(fn () => $this->operator($action, $manager, $agent, 'next', 'GET'), "$action via GET");
+            $this->assertForbidden(fn () => $this->operator($action, $manager, $agent, 'next', csrf: false), "$action without CSRF");
+        }
+        $this->assertSame('current', $slots->claim($this->project, $agent, 'next')['parent']['session']);
+        $this->assertNull($this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
+    }
+
+    public function testSwitchRejectsAnotherAgentsSessionAndStaleSlotsRemainReclaimable(): void
+    {
+        $manager = $this->member('manager', role: Role::PROJECT_MANAGER);
+        $agent = $this->agent('worker');
+        $other = $this->agent('other');
+        $now = time();
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $agent, 'old', $now - 3600);
+        $slots->claim($this->project, $other, 'not-mine');
+
+        foreach (['switch', 'makePrimary', 'makeOrchestrator'] as $action) {
+            $this->assertSame(400, $this->operator($action, $manager, $agent, 'not-mine')['status']);
+        }
+        $claimed = $slots->claim($this->project, $agent, 'mine', $now);
+        $this->assertSame('mine', $claimed['parent']['session']);
+        $this->assertArrayNotHasKey('error', $claimed);
+    }
+
+    public function testTeamAndSkillsUseRosterAndOnlyAgentCanReportItsOwnSkills(): void
+    {
+        $agent = $this->agent('worker');
+        $other = $this->agent('other');
+        $human = $this->member('ordinary-person');
+        $this->assertStringContainsString('worker', $this->fragment('team'));
+        $this->assertStringContainsString('other', $this->fragment('team'));
+        $this->assertStringNotContainsString('ordinary-person', $this->fragment('team'));
+
+        $payload = ['user_id' => $other, 'skills' => ['review', 'plan', 'review']];
+        $this->assertSame(401, $this->endpoint('reportSkills', 'POST', $agent, payload: $payload, token: 'incorrect')['status']);
+        $this->assertSame(401, $this->endpoint('reportSkills', 'POST', $human, payload: $payload)['status']);
+        $this->assertSame(405, $this->endpoint('reportSkills', 'GET', $agent, payload: $payload)['status']);
+        $this->assertSame(200, $this->endpoint('reportSkills', 'POST', $agent, payload: $payload)['status']);
+        $this->assertSame(['skills' => ['plan', 'review']], $this->skills($this->viewer, $agent)['body']);
+        $this->assertSame(['skills' => []], $this->skills($this->viewer, $other)['body']);
+        $outsider = $this->member('outsider', $this->otherProject);
+        $this->assertForbidden(fn () => $this->skills($outsider, $agent), 'autocomplete outside project');
+    }
+
+    public function testInboxReplyHintNamesTheSendingSessionInProjectRooms(): void
+    {
+        $agent = $this->agent('worker');
+        $recipient = $this->agent('recipient');
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $agent, 'sending-session');
+        $slots->claim($this->project, $recipient, 'receiving-session');
+        $inbox = new InboxModel($this->container);
+        $inbox->recordPost($this->post($this->room, $agent, '@recipient hello', 'sending-session'), [$recipient], $agent);
+        $result = $slots->readInbox($recipient, 'receiving-session');
+        $this->assertSame('sending-session', $result['messages'][0]['sender_session']);
+    }
+
+    private function assertForbidden(callable $call, string $label): void
+    {
+        try {
+            $call();
+            $this->fail("Expected forbidden for $label");
+        } catch (AccessForbiddenException $e) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    private function agent(string $name, string $role = Role::PROJECT_MEMBER): int
+    {
+        if (! class_exists(AgentTable::class)) {
+            $this->markTestSkipped('Agents is not installed');
+        }
+        $id = $this->member($name, role: $role);
+        $this->assertTrue((new AgentTable($this->container))->adopt($this->viewer, $id, 'claude'));
+        return $id;
+    }
+
+    private function operator(string $action, int $actor, int $agent, string $session, string $method = 'POST', bool $csrf = true): array
+    {
+        $this->login($actor);
+        return $this->json($action, $method, ['project_id' => $this->project], [
+            'user_id' => (string) $agent, 'session' => $session,
+        ] + ($csrf ? ['csrf_token' => $this->container['token']->getCSRFToken()] : []));
+    }
+
+    private function skills(int $actor, int $agent): array
+    {
+        $this->login($actor);
+        return $this->json('skills', 'GET', ['project_id' => $this->project, 'agent' => $this->container['userModel']->getById($agent)['username']]);
+    }
+
+    private function endpoint(string $action, string $method, int $agent, array $params = [], array $payload = [], string $token = 'personal-token'): array
+    {
+        $this->container['db']->table('users')->eq('id', $agent)->update(['api_access_token' => 'personal-token']);
+        $user = $this->container['userModel']->getById($agent);
+        return $this->json($action, $method, $params, header: 'Basic '.base64_encode($user['username'].':'.$token), payload: $payload);
+    }
+
+    private function json(string $action, string $method, array $params, array $post = [], string $header = '', array $payload = []): array
+    {
+        $this->container['request'] = $this->getMockBuilder(Request::class)->onlyMethods(['getBody'])
+            ->setConstructorArgs([$this->container, ['REQUEST_METHOD' => $method, 'HTTP_AUTHORIZATION' => $header], $params, $post, [], []])
+            ->getMock();
+        $this->container['request']->method('getBody')->willReturn(json_encode($payload));
+        $out = [];
+        $response = $this->createMock(Response::class);
+        $response->method('withHeader')->willReturnSelf();
+        $response->method('json')->willReturnCallback(function ($body, $status = 200) use (&$out) {
+            $out = compact('body', 'status');
+        });
+        $this->container['response'] = $response;
+        (new PanelController($this->container))->$action();
+        return $out;
+    }
+
+    private function login(int $user): void
+    {
+        $this->container['userSession']->initialize($this->container['userModel']->getById($user));
+        $this->container['memoryCache']->flush();
     }
 
     private function member(string $username, ?int $project = null, string $role = Role::PROJECT_MEMBER): int
@@ -167,14 +343,13 @@ class PanelControllerTest extends Base
 
     private function render(string $controller, int $user, array $params = []): string
     {
-        $this->container['userSession']->initialize($this->container['userModel']->getById($user));
-        $this->container['memoryCache']->flush();
+        $this->login($user);
         $this->container['request'] = new Request($this->container, ['REQUEST_METHOD' => 'GET'], [
             'project_id' => $this->project,
         ] + $params, [], [], []);
         $body = '';
         $response = $this->createMock(Response::class);
-        $response->expects($user === $this->viewer ? $this->once() : $this->never())
+        $response->expects($this->any())
             ->method('html')->willReturnCallback(function ($html, $status = 200) use (&$body) {
                 $this->assertSame(200, $status);
                 $body = (string) $html;

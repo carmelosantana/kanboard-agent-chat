@@ -109,7 +109,6 @@ class MessageModel extends Base
         $taskId = isset($opts['task_id']) ? $this->positiveInt($opts['task_id'], 'task_id') : null;
         $replyTo = isset($opts['reply_to']) ? $this->positiveInt($opts['reply_to'], 'reply_to') : null;
         $status = $this->status($opts['status'] ?? MessageStatus::Done->value);
-        $metadata = isset($opts['metadata']) ? $this->encodeMetadata($opts['metadata']) : null;
         $session = $opts['sender_session'] ?? null;
         if (array_key_exists('sender_session', $opts) && ($senderKind !== 'agent' || ! is_string($session))) {
             throw new InvalidArgumentException('sender_session requires an agent and a session ID.');
@@ -124,6 +123,16 @@ class MessageModel extends Base
         }
         $record = $record && $projectId !== null;
 
+        $metadata = $opts['metadata'] ?? null;
+        if ($metadata !== null && ! is_array($metadata)) {
+            throw new InvalidArgumentException('metadata must be an array.');
+        }
+        // The validated posting session is the only source of reply routing metadata.
+        unset($metadata['sender_session']);
+        if ($session !== null) {
+            $metadata['sender_session'] = $session;
+        }
+
         $now = time();
         $values = [
             'room_id' => $roomId,
@@ -134,7 +143,7 @@ class MessageModel extends Base
             'status' => $status,
             'parts' => $partsJson,
             'body_text' => $bodyText,
-            'metadata' => $metadata,
+            'metadata' => $metadata === null ? null : $this->encodeMetadata($metadata),
             'client_msg_id' => $clientMsgId,
             'task_id' => $taskId,
             'reply_to' => $replyTo,

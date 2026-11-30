@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 5;
+const VERSION = 6;
 
 // UNIQUE keys are named indexes, never inline constraints: SQLite cannot drop an inline UNIQUE
 // without rebuilding the table, and rebuilding a parent table inside Kanboard's migration
@@ -170,6 +170,24 @@ function version_5($pdo)
         project_id INTEGER PRIMARY KEY,
         user_id INTEGER NOT NULL,
         FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )');
+}
+
+function version_6($pdo)
+{
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_sessions (
+        user_id INTEGER NOT NULL,
+        session_id TEXT NOT NULL,
+        last_seen BIGINT NOT NULL,
+        PRIMARY KEY(user_id, session_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )');
+
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_agent_preferences (
+        user_id INTEGER PRIMARY KEY,
+        orchestrator_session TEXT NULL,
+        skills TEXT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )');
 }

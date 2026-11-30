@@ -27,6 +27,7 @@ final class ParentSlotModel extends Base
             $now ??= time();
             $slot = $this->slot($projectId, $userId);
             $username = (string) $this->userModel->getById($userId)['username'];
+            (new AgentSessionModel($this->container))->observe($userId, $session, $now);
             if ($slot !== null && $slot['session_id'] !== $session
                 && (int) $slot['last_seen'] > $now - self::FRESHNESS_SECONDS) {
                 return ['error' => 'slot held', 'parent' => [
@@ -54,6 +55,41 @@ final class ParentSlotModel extends Base
 
             return ['project_id' => $projectId, 'primary' => (string) $this->userModel->getById($primary)['username'],
                 'parent' => ['agent' => $username, 'session' => $session]];
+        });
+    }
+
+    public function switchTo(int $projectId, int $userId, string $session, int $lastSeen): void
+    {
+        $this->atomic(function () use ($projectId, $userId, $session, $lastSeen): array {
+            $this->lockProject($projectId);
+            $slot = $this->slot($projectId, $userId);
+            if (($slot['session_id'] ?? null) === $session) {
+                $lastSeen = max($lastSeen, (int) $slot['last_seen']);
+            }
+            $values = ['session_id' => $session, 'last_seen' => $lastSeen];
+            $slots = $this->db->table(self::TABLE);
+            $saved = $slot === null
+                ? $slots->insert($values + ['project_id' => $projectId, 'user_id' => $userId])
+                : $slots->eq('project_id', $projectId)->eq('user_id', $userId)->update($values);
+            if (! $saved) {
+                throw new RuntimeException("Could not switch a parent slot in project $projectId.");
+            }
+            return [];
+        });
+    }
+
+    public function setPrimary(int $projectId, int $userId): void
+    {
+        $this->atomic(function () use ($projectId, $userId): array {
+            $this->lockProject($projectId);
+            $primary = $this->db->table(self::PRIMARY_TABLE);
+            $saved = $this->primaryUserId($projectId) === null
+                ? $primary->insert(['project_id' => $projectId, 'user_id' => $userId])
+                : $primary->eq('project_id', $projectId)->update(['user_id' => $userId]);
+            if (! $saved) {
+                throw new RuntimeException("Could not set the primary in project $projectId.");
+            }
+            return [];
         });
     }
 
@@ -86,6 +122,9 @@ final class ParentSlotModel extends Base
             $now ??= time();
             // The write locks the session's slots until delivery and acknowledgment finish.
             $this->touch($userId, $session, $now);
+            if ($session !== '') {
+                (new AgentSessionModel($this->container))->observe($userId, $session, $now);
+            }
             $projects = $this->db->table(self::TABLE)->eq('user_id', $userId)->eq('session_id', $session)
                 ->findAllByColumn('project_id');
             return (new InboxModel($this->container))->readInbox($userId, array_map('intval', $projects), $ack, $ifRing, $now);
@@ -128,7 +167,7 @@ final class ParentSlotModel extends Base
         $this->db->getConnection()->prepare($sql)->execute($params);
     }
 
-    private static function sessionId(string|array $session): string
+    public static function sessionId(string|array $session): string
     {
         // Real Codex hooks supply session_id, which takes precedence. A turn_id changes each turn,
         // so a turn_id-only claim can get "slot held" from its own previous turn.

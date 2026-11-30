@@ -2,13 +2,16 @@
 
 namespace Kanboard\Plugin\AgentChat\Controller;
 
+use InvalidArgumentException;
 use Kanboard\Controller\BaseController;
 use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Plugin\AgentChat\Helper\KanboardHost;
 use Kanboard\Plugin\AgentChat\Model\AccessPolicy;
+use Kanboard\Plugin\AgentChat\Model\AgentSessionModel;
 use Kanboard\Plugin\AgentChat\Model\LeaseModel;
 use Kanboard\Plugin\AgentChat\Model\ParentSlotModel;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
+use Kanboard\Plugin\Agents\Model\AgentTable;
 use PDO;
 
 final class PanelController extends BaseController
@@ -25,8 +28,9 @@ final class PanelController extends BaseController
 
         $tab = $this->request->getStringParam('tab');
         $params = match ($tab) {
-            'presence' => $this->presence($projectId, time()),
+            'presence' => $this->presence($projectId, $userId, time()),
             'tasks' => ['tasks' => $this->tasks($projectId)],
+            'team' => ['agents' => $this->agents()],
             'leases' => ['leases' => (new LeaseModel($this->container))->listLive()],
             default => null,
         };
@@ -41,23 +45,192 @@ final class PanelController extends BaseController
         ]));
     }
 
-    private function presence(int $projectId, int $now): array
+    public function switch(): void
+    {
+        $this->changeSession('switch');
+    }
+
+    public function makePrimary(): void
+    {
+        $this->changeSession('primary');
+    }
+
+    public function makeOrchestrator(): void
+    {
+        $this->changeSession('orchestrator');
+    }
+
+    public function orchestrator(): void
+    {
+        $userId = $this->authenticateAgent('GET');
+        if ($userId !== null) {
+            $this->response->json(['session' => (new AgentSessionModel($this->container))->orchestrator($userId)]);
+        }
+    }
+
+    public function reportSkills(): void
+    {
+        $userId = $this->authenticateAgent('POST');
+        if ($userId === null) {
+            return;
+        }
+
+        try {
+            $skills = $this->request->getJson()['skills'] ?? null;
+            if (! is_array($skills)) {
+                throw new InvalidArgumentException('Expected a skills array.');
+            }
+            (new AgentSessionModel($this->container))->reportSkills($userId, $skills);
+        } catch (InvalidArgumentException $error) {
+            $this->response->json(['error' => $error->getMessage()], 400);
+            return;
+        }
+        $this->response->json(['ok' => true]);
+    }
+
+    public function skills(): void
+    {
+        $projectId = $this->request->getIntegerParam('project_id');
+        $viewer = (int) $this->userSession->getId();
+        $policy = new AccessPolicy($this->container);
+        if (! $policy->canView($viewer, $projectId)) {
+            throw new AccessForbiddenException();
+        }
+
+        $agent = (int) $this->userModel->getIdByUsername($this->request->getStringParam('agent'));
+        $skills = $this->roster()?->isAgent($agent) && $policy->canPost($agent, $projectId)
+            ? (new AgentSessionModel($this->container))->skills($agent) : [];
+        $this->response->withHeader('Cache-Control', 'no-store')->json(['skills' => $skills]);
+    }
+
+    private function changeSession(string $action): void
+    {
+        $projectId = $this->request->getIntegerParam('project_id');
+        $actor = (int) $this->userSession->getId();
+        $policy = new AccessPolicy($this->container);
+        $roster = $this->roster();
+        if (! $this->request->isPost() || ! $policy->canManage($actor, $projectId) || $roster?->isAgent($actor)) {
+            throw new AccessForbiddenException();
+        }
+        $this->checkCSRFForm();
+
+        $agent = filter_var($this->request->getRawValue('user_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $sessions = new AgentSessionModel($this->container);
+        $slots = new ParentSlotModel($this->container);
+        try {
+            $session = $this->request->getRawValue('session');
+            if (! is_string($session)) {
+                throw new InvalidArgumentException('A session ID is required.');
+            }
+            $session = ParentSlotModel::sessionId($session);
+            $lastSeen = $agent && $roster?->isAgent($agent) && $policy->canPost($agent, $projectId)
+                ? $sessions->lastSeen($agent, $session) : null;
+            if ($lastSeen === null) {
+                throw new InvalidArgumentException('Unknown project agent session.');
+            }
+
+            match ($action) {
+                'switch' => $slots->switchTo($projectId, $agent, $session, $lastSeen),
+                'primary' => $slots->setPrimary($projectId, $agent),
+                'orchestrator' => $sessions->setOrchestrator($agent, $session),
+            };
+        } catch (InvalidArgumentException $error) {
+            $this->response->json(['error' => $error->getMessage()], 400);
+            return;
+        }
+        $this->response->json(['ok' => true]);
+    }
+
+    /** Authenticate only the agent named by the personal token, independently of browser cookies. */
+    private function authenticateAgent(string $method): ?int
+    {
+        $this->response->withHeader('Cache-Control', 'no-store');
+        if ($this->request->getMethod() !== $method) {
+            $this->response->withHeader('Allow', $method)->json(['error' => 'Method not allowed'], 405);
+            return null;
+        }
+
+        $header = trim((string) $this->request->getHeader('Authorization'));
+        $decoded = preg_match('/^Basic +([A-Za-z0-9+\/=]+)$/iD', $header, $match)
+            ? base64_decode($match[1], true) : false;
+        if ($decoded !== false && str_contains($decoded, ':')) {
+            [$username, $token] = explode(':', $decoded, 2);
+            if ($username !== '' && $token !== '' && ! $this->userLockingModel->isLocked($username)) {
+                $user = $this->userModel->getByUsername($username);
+                if (! empty($user) && (int) $user['is_active'] === 1
+                    && hash_equals((string) $user['api_access_token'], $token)) {
+                    if ($this->roster()?->isAgent((int) $user['id'])) {
+                        return (int) $user['id'];
+                    }
+                } else {
+                    $this->userLockingModel->incrementFailedLogin($username);
+                }
+            }
+        }
+
+        $this->response->json(['error' => 'Unauthorized'], 401);
+        return null;
+    }
+
+    private function presence(int $projectId, int $viewer, int $now): array
     {
         $query = $this->db->getConnection()->prepare('SELECT u.id AS user_id, u.username, s.session_id, s.last_seen
             FROM agentchat_parent_slots s JOIN users u ON u.id = s.user_id
             WHERE s.project_id = ? ORDER BY s.last_seen DESC, u.id');
         $query->execute([$projectId]);
         $slots = $query->fetchAll(PDO::FETCH_ASSOC);
+        $policy = new AccessPolicy($this->container);
+        $agents = array_filter(array_keys($this->agents()), fn (int $id) => $policy->canPost($id, $projectId));
+        $canOperate = $policy->canManage($viewer, $projectId) && ! $this->roster()?->isAgent($viewer);
+        $since = $now - self::ACTIVE_SECONDS;
+        $model = new AgentSessionModel($this->container);
+        $sessions = [];
+        $parents = [];
         foreach ($slots as &$slot) {
             $slot['reclaim_at'] = (int) $slot['last_seen'] + ParentSlotModel::FRESHNESS_SECONDS;
             $slot['fresh'] = $slot['reclaim_at'] > $now;
+            $parents[$slot['user_id']] = $slot['session_id'];
+            if ((int) $slot['last_seen'] >= $since) {
+                $sessions[$slot['user_id']][$slot['session_id']] = $slot;
+            }
         }
         unset($slot);
+        foreach ($model->activeForAgents($agents, $since) as $session) {
+            $sessions[$session['user_id']][$session['session_id']] = $session;
+        }
+
+        $orchestrators = [];
+        foreach (array_intersect(array_keys($sessions), $agents) as $agent) {
+            $orchestrators[$agent] = $model->orchestrator($agent);
+        }
 
         return [
+            'project_id' => $projectId,
             'slots' => $slots,
-            'sessions' => array_filter($slots, static fn (array $slot) => (int) $slot['last_seen'] >= $now - self::ACTIVE_SECONDS),
+            'sessions' => $sessions === [] ? [] : array_merge(...array_values(array_map('array_values', $sessions))),
+            'primary' => (new ParentSlotModel($this->container))->primaryUserId($projectId),
+            'parents' => $parents,
+            'orchestrators' => $orchestrators,
+            'can_operate' => $canOperate,
         ];
+    }
+
+    private function roster(): ?AgentTable
+    {
+        return class_exists(AgentTable::class) ? new AgentTable($this->container) : null;
+    }
+
+    private function agents(): array
+    {
+        $agents = [];
+        foreach ($this->roster()?->getAll() ?? [] as $entry) {
+            $id = (int) $entry['agent_user_id'];
+            $user = $this->userModel->getById($id);
+            if ($user) {
+                $agents[$id] = ['username' => $user['username'], 'kind' => $entry['kind']];
+            }
+        }
+        return $agents;
     }
 
     private function tasks(int $projectId): array

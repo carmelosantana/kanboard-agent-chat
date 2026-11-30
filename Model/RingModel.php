@@ -81,7 +81,7 @@ final class RingModel extends Base
                 'room' => 'project:'.$row['project_id'],
                 'from' => InboxModel::senderName($row),
                 'body' => $row['body_text'],
-            ];
+            ] + InboxModel::replyHint($row);
 
             if ($due && $count >= self::MAX_RERINGS) {
                 $claim->execute(['unanswered', $count, null, $userId, $id, $count]);

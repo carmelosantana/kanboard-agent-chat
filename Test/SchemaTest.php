@@ -6,7 +6,7 @@ use KanboardTests\units\Base;
 class SchemaTest extends Base
 {
     private const VERSION_1_TABLES = ['agentchat_rooms', 'agentchat_messages', 'agentchat_runs', 'agentchat_files', 'agentchat_knowledge'];
-    private const TABLES = [...self::VERSION_1_TABLES, 'agentchat_leases', 'agentchat_lease_lock'];
+    private const TABLES = [...self::VERSION_1_TABLES, 'agentchat_leases', 'agentchat_lease_lock', 'agentchat_sessions', 'agentchat_agent_preferences'];
 
     // Every UNIQUE is a named index with the same name in all three dialects, so a later
     // version can drop it with one statement (an inline SQLite UNIQUE can only go by a table rebuild).
@@ -141,12 +141,13 @@ class SchemaTest extends Base
             foreach (array_keys(self::UNIQUE_INDEXES) as $index) {
                 $this->assertStringContainsString($index, $src, "$d: $index");
             }
-            $this->assertStringContainsString('const VERSION = 5;', $src, $d);
+            $this->assertStringContainsString('const VERSION = 6;', $src, $d);
             $this->assertStringContainsString('function version_1', $src, $d);
             $this->assertStringContainsString('function version_2', $src, $d);
             $this->assertStringContainsString('function version_3', $src, $d);
             $this->assertStringContainsString('function version_4', $src, $d);
             $this->assertStringContainsString('function version_5', $src, $d);
+            $this->assertStringContainsString('function version_6', $src, $d);
             foreach (self::TABLES as $t) {
                 $this->assertStringContainsString("CREATE TABLE IF NOT EXISTS $t ", $src, "$d: $t");
             }

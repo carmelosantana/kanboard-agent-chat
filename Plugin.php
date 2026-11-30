@@ -22,12 +22,20 @@ class Plugin extends Base
         $this->route->addRoute('agentchat/:project_id/send', 'RoomController', 'send', 'AgentChat');
         $this->route->addRoute('agentchat/:project_id/stop', 'RoomController', 'stop', 'AgentChat');
         $this->route->addRoute('agentchat/:project_id/context', 'RoomController', 'context', 'AgentChat');
+        $this->route->addRoute('agentchat/:project_id/panel/switch', 'PanelController', 'switch', 'AgentChat');
+        $this->route->addRoute('agentchat/:project_id/panel/primary', 'PanelController', 'makePrimary', 'AgentChat');
+        $this->route->addRoute('agentchat/:project_id/panel/orchestrator', 'PanelController', 'makeOrchestrator', 'AgentChat');
         $this->route->addRoute('agentchat/:project_id/panel/:tab', 'PanelController', 'show', 'AgentChat');
+        $this->route->addRoute('agentchat/:project_id/skills', 'PanelController', 'skills', 'AgentChat');
+        $this->route->addRoute('agentchat/orchestrator', 'PanelController', 'orchestrator', 'AgentChat');
+        $this->route->addRoute('agentchat/skills', 'PanelController', 'reportSkills', 'AgentChat');
+        $this->applicationAccessMap->add('PanelController', ['orchestrator', 'reportSkills'], Role::APP_PUBLIC);
         // No project_id: the single-use sid names the run, and only its asker can claim it.
         $this->route->addRoute('agentchat/stream', 'StreamController', 'stream', 'AgentChat');
         // Core's middleware asks for a project role first; RoomController applies AccessPolicy on top.
         $this->projectAccessMap->add('RoomController', '*', Role::PROJECT_VIEWER);
-        $this->projectAccessMap->add('PanelController', 'show', Role::PROJECT_VIEWER);
+        $this->projectAccessMap->add('PanelController', ['show', 'skills'], Role::PROJECT_VIEWER);
+        $this->projectAccessMap->add('PanelController', ['switch', 'makePrimary', 'makeOrchestrator'], Role::PROJECT_MANAGER);
         // No project_id in this route: KnowledgeController checks AccessPolicy for the document's project.
         $this->route->addRoute('agentchat/knowledge/:id', 'KnowledgeController', 'show', 'AgentChat');
         // Chat images: FileController checks the file's room, project and private owner.

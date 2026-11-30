@@ -86,7 +86,7 @@ final class InboxModel extends Base
             return ['messages' => [], 'reminders' => [], 'open' => []];
         }
 
-        $select = "SELECT m.id, m.sender_id, m.sender_kind, m.body_text, m.created_at, u.username,
+        $select = "SELECT m.id, m.sender_id, m.sender_kind, m.metadata, m.body_text, m.created_at, u.username,
                 r.project_id, i.acked, i.ring, i.task_state, i.rerings, i.next_ring_at
             FROM agentchat_inbox i
             JOIN agentchat_messages m ON m.id = i.message_id
@@ -124,7 +124,7 @@ final class InboxModel extends Base
         }
 
         $query = $this->db->table(MessageModel::TABLE)
-            ->columns('agentchat_messages.id', 'sender_id', 'sender_kind', 'body_text', 'agentchat_messages.created_at', 'users.username')
+            ->columns('agentchat_messages.id', 'sender_id', 'sender_kind', 'metadata', 'body_text', 'agentchat_messages.created_at', 'users.username')
             ->join('users', 'id', 'sender_id')
             ->eq('room_id', (int) $room['id'])->eq('visibility', 'room')->eq('status', 'done');
         if ($before !== null) {
@@ -136,7 +136,7 @@ final class InboxModel extends Base
             'from' => self::senderName($row),
             'body' => $row['body_text'],
             'created_at' => (int) $row['created_at'],
-        ], array_reverse($rows));
+        ] + self::replyHint($row), array_reverse($rows));
     }
 
     private function deliver(array $rows, int $userId, bool $ack, bool $ifRing, int $now): array
@@ -169,7 +169,7 @@ final class InboxModel extends Base
                     'body' => $row['body_text'],
                     'created_at' => (int) $row['created_at'],
                     'ring' => (bool) $row['ring'],
-                ];
+                ] + self::replyHint($row);
             }
         }
         return $out;
@@ -190,6 +190,15 @@ final class InboxModel extends Base
         preg_match_all('/(?<![\w.-])@([A-Za-z0-9_.-]+)/', $body, $matches);
         $names = array_map(static fn (string $name) => strtolower(rtrim($name, '.')), $matches[1]);
         return array_values(array_unique(array_filter($names, 'strlen')));
+    }
+
+    public static function replyHint(array $row): array
+    {
+        if ($row['sender_kind'] !== 'agent' || $row['metadata'] === null) {
+            return [];
+        }
+        $session = json_decode($row['metadata'], true)['sender_session'] ?? null;
+        return is_string($session) && $session !== '' ? ['sender_session' => $session] : [];
     }
 
     public static function senderName(array $row): string

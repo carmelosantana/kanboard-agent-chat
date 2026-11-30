@@ -2,7 +2,7 @@
 
 use ChatParts\View\Drawer;
 
-$tabs = ['presence' => t('Presence'), 'tasks' => t('Tasks'), 'leases' => t('Leases')];
+$tabs = ['presence' => t('Presence'), 'tasks' => t('Tasks'), 'leases' => t('Leases'), 'team' => t('Team')];
 $base = $this->url->dir();
 
 ob_start();
@@ -22,6 +22,9 @@ ob_start();
 
 <div data-agentchat-panels="<?= $host->escape($base.'agentchat.panels.'.$host->viewerId()) ?>"
      data-loading="<?= e('Loading…') ?>" data-error="<?= e('Could not load this panel.') ?>"
+     data-action-error="<?= e('Could not update this session.') ?>"
+     data-skills-url="<?= $this->url->href('PanelController', 'skills', ['plugin' => 'AgentChat', 'project_id' => $project['id']]) ?>"
+     data-skills-label="<?= e('Skills') ?>"
      style="display:flex;justify-content:flex-end">
     <button type="button" class="btn" data-panel-toggle aria-expanded="false" aria-controls="cp-drawer" hidden><?= e('Room panels') ?></button>
     <div data-panel-drawer hidden>
