@@ -37,7 +37,7 @@ if (PHP_SAPI === 'cli-server') {
     }
     $params = json_decode(file_get_contents('php://input'), true)['params'];
     $args = $params['arguments'];
-    $record = static fn () => file_put_contents("$dir/log", json_encode([$params['name'], $user, $args])."\n", FILE_APPEND);
+    $record = static fn () => file_put_contents("$dir/log", json_encode([$params['name'], $user, $args, microtime(true)])."\n", FILE_APPEND);
     if ($params['name'] === 'read_inbox') {
         if (is_file("$dir/$user-delay")) {
             touch("$dir/$user-read-started");
@@ -58,8 +58,9 @@ if (PHP_SAPI === 'cli-server') {
         'chat_write' => ['parent' => ['session' => $args['session']], 'primary' => $user],
     };
     if ($params['name'] === 'read_inbox') {
+        $boardTime = time() - (is_file("$dir/$user-skew") ? 10 : 0);
         foreach ($data['open'] as $task) {
-            if (($task['next_ring_at'] ?? PHP_INT_MAX) <= time()) {
+            if (($task['next_ring_at'] ?? PHP_INT_MAX) <= $boardTime) {
                 $data['reminders'][] = $task + ['rerings' => 1];
             }
         }
@@ -67,7 +68,7 @@ if (PHP_SAPI === 'cli-server') {
             $data['open'] = [];
         }
     }
-    if ($params['name'] === 'read_inbox' && $args['ack']) {
+    if ($params['name'] === 'read_inbox' && $args['ack'] && !is_file("$dir/$user-skew")) {
         @unlink("$dir/$user-inbox");
     }
     $record();
@@ -168,13 +169,18 @@ function hookResult(array $hook, int $expected, float $seconds): string
 
 function countReads(string $dir, string $user): int
 {
-    $calls = array_map(static fn (string $line): array => json_decode($line, true), file("$dir/log"));
-    return count(array_filter($calls, static fn (array $call): bool => $call[0] === 'read_inbox' && $call[1] === $user));
+    return count(inboxReadTimes($dir, $user));
 }
 
-function awaitReads(string $dir, string $user, int $before, int $expected): void
+function inboxReadTimes(string $dir, string $user): array
 {
-    $end = microtime(true) + 1;
+    $calls = array_map(static fn (string $line): array => json_decode($line, true), file("$dir/log"));
+    return array_column(array_filter($calls, static fn (array $call): bool => $call[0] === 'read_inbox' && $call[1] === $user), 3);
+}
+
+function awaitReads(string $dir, string $user, int $before, int $expected, float $timeout = 1): void
+{
+    $end = microtime(true) + $timeout;
     do {
         if (countReads($dir, $user) >= $before + $expected) {
             return;
@@ -344,10 +350,23 @@ function testDoorbell(): void
         $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
         check($inbox['messages'] === [$chatter], 'surface acked messages when the ack batch contains no eligible ring');
         $open = ['message_id' => 5, 'room' => 'project:1', 'from' => 'alice', 'body' => 'pending reminder'];
+        $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        stillWaiting($waiter, 'waiter armed before the skew test');
+        touch("$dir/alice-skew");
+        file_put_contents("$dir/alice-inbox", json_encode(['open' => [$open + ['next_ring_at' => time() - 1]]] + EMPTY_INBOX));
+        $before = countReads($dir, 'alice');
+        event($stream, 'epoch-6', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        awaitReads($dir, 'alice', $before, 3, 2);
+        stillWaiting($waiter, 'skewed board has no reminder due');
+        $times = inboxReadTimes($dir, 'alice');
+        check($times[$before + 2] - $times[$before + 1] >= 1, 'skewed board did not trigger back-to-back reminder reads');
+        fclose($waiter);
+        unlink("$dir/alice-skew");
+
         $due = time() + 2;
         file_put_contents("$dir/alice-inbox", json_encode(['open' => [$open + ['next_ring_at' => $due]]] + EMPTY_INBOX));
         $before = countReads($dir, 'alice');
-        event($stream, 'epoch-6', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        event($stream, 'epoch-7', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
         awaitReads($dir, 'alice', $before, 1);
         $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         stillWaiting($waiter, 'reminder did not wake early');

@@ -323,7 +323,8 @@ final class Doorbell
     {
         $client = $this->waiter === null ? null : $this->clients[$this->waiter];
         $pending = ($client['ring'] ?? true) ? $this->pendingRing : $this->pendingDelivery;
-        $armedAndDue = $client !== null && ($this->checkInbox || $pending || $now >= ($this->reminderAt ?? INF));
+        $reminderDue = $now >= ($this->reminderAt ?? INF);
+        $armedAndDue = $client !== null && ($this->checkInbox || $pending || $reminderDue);
         if ($this->waking || (!$this->refreshInbox && !$armedAndDue)) {
             return;
         }
@@ -335,7 +336,7 @@ final class Doorbell
         $this->refreshInbox = false;
         $this->checkInbox = false;
         $this->reminderAt = null;
-        $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing): void {
+        $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing, $reminderDue): void {
             $this->waking = false;
             if ($session !== $this->inboxSession) {
                 if ($status === 200 && $ack) {
@@ -354,7 +355,7 @@ final class Doorbell
                 return;
             }
 
-            $this->remember($inbox, $ack);
+            $this->remember($inbox, $ack, $reminderDue);
             // A recovery peek can finish after an acknowledging waiter arms.
             if ($waiter === null || (!$ack && $waiter['ack'])) {
                 if ($ack) {
@@ -384,7 +385,7 @@ final class Doorbell
         });
     }
 
-    private function remember(array $inbox, bool $acked): void
+    private function remember(array $inbox, bool $acked, bool $checkedReminder = false): void
     {
         $this->lastInboxRead = $this->inboxTime();
         $this->pendingDelivery = !$acked && $this->hasDelivery($inbox);
@@ -392,7 +393,9 @@ final class Doorbell
             (clone $this->guard)->filter($inbox, (int) self::now(), $this->primaries)
         );
         $next = array_column($inbox['open'], 'next_ring_at');
-        $this->reminderAt = $next === [] ? null : self::now() + max(0, min($next) - microtime(true));
+        // Kanboard's clock can lag ours. If its read found nothing due, wait before retrying.
+        $backoff = $checkedReminder && $inbox['reminders'] === [] ? 1 : 0;
+        $this->reminderAt = $next === [] ? null : self::now() + max($backoff, min($next) - microtime(true));
     }
 
     private function hasDelivery(array $inbox): bool
