@@ -57,6 +57,16 @@ if (PHP_SAPI === 'cli-server') {
         'chat_read' => ['leases' => []],
         'chat_write' => ['parent' => ['session' => $args['session']], 'primary' => $user],
     };
+    if ($params['name'] === 'read_inbox') {
+        foreach ($data['open'] as $task) {
+            if (($task['next_ring_at'] ?? PHP_INT_MAX) <= time()) {
+                $data['reminders'][] = $task + ['rerings' => 1];
+            }
+        }
+        if ($data['reminders'] !== []) {
+            $data['open'] = [];
+        }
+    }
     if ($params['name'] === 'read_inbox' && $args['ack']) {
         @unlink("$dir/$user-inbox");
     }
@@ -217,15 +227,25 @@ function testDoorbell(): void
         answer(request($alice, '/inbox?session=worker&title=Build&cwd=%2Ftmp&cfg=%2Ftmp', auth('alice')), 409);
         hookResult(startHook($dir, $alice, 'worker', $processes), 0, 1);
 
+        $before = countReads($dir, 'alice');
         $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        awaitReads($dir, 'alice', $before, 1);
+        $before = countReads($dir, 'alice');
+        fwrite($streams['alice'], ": connected\n\n");
+        awaitReads($dir, 'alice', $before, 1);
+        $before = countReads($dir, 'alice');
         answer(request($alice, '/inbox?wait=1&ring=1&ack=1', auth('alice')), 400);
         stillWaiting($old, 'session-less wait leaves the parent armed');
+        for ($i = 0; $i < 10; ++$i) {
+            $next = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+            answer($old, 409);
+            $old = $next;
+        }
         $olderHook = startHook($dir, $alice, 'parent', $processes);
         answer($old, 409);
-        $before = countReads($dir, 'alice');
         $hook = startHook($dir, $alice, 'parent', $processes);
         hookResult($olderHook, 0, 1);
-        awaitReads($dir, 'alice', $before, 1);
+        check(countReads($dir, 'alice') === $before, 'ten idle re-arms made no Kanboard reads');
         $message = ['id' => 1, 'room' => 'project:1', 'from' => 'worker', 'to' => ['alice'], 'body' => 'wake up test', 'ring' => true];
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$message]] + EMPTY_INBOX));
         $sent = microtime(true);
@@ -234,9 +254,10 @@ function testDoorbell(): void
         printf("  local SSE-to-hook wake %.1f ms\n", (microtime(true) - $sent) * 1000);
         check(str_contains($stderr, 'wake up test') && str_contains($stderr, 'room:"project:1"') && str_contains($stderr, 'sender_session:"parent"'), 'wake text and reply hint');
 
-        $before = countReads($dir, 'alice');
+        check(countReads($dir, 'alice') === $before + 1, 'one Kanboard read for the wake');
+        check(!is_file("$dir/alice-inbox"), 'the wake read also acknowledged the inbox');
         $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
-        awaitReads($dir, 'alice', $before, 1);
+        stillWaiting($waiter, 'waiter armed for chatter and reconnect');
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [array_replace($message, ['id' => 2, 'ring' => false, 'body' => 'fyi only'])]] + EMPTY_INBOX));
         $before = countReads($dir, 'alice');
         event($streams['alice'], 'epoch-2', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
@@ -258,6 +279,8 @@ function testDoorbell(): void
 
         $pending = array_replace($message, ['id' => 3, 'body' => 'already waiting']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$pending]] + EMPTY_INBOX));
+        // New project slots can expose a ring queued before any hint reached this session.
+        answer(request($alice, '/projects/2/parent', auth('alice'), ['session' => 'parent']), 200);
         touch("$dir/alice-delay");
         $slowWaiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         $deadline = microtime(true) + 1;
@@ -285,9 +308,8 @@ function testDoorbell(): void
         fwrite($streams['bob'], ": connected\n\n");
         check(answer($waiter, 200)['messages'] === [$queued], 'first stream connection recovers a queued ring without a rang hint');
 
-        $before = countReads($dir, 'alice');
         $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
-        awaitReads($dir, 'alice', $before, 1);
+        stillWaiting($waiter, 'waiter armed before the failed read');
         $retry = array_replace($message, ['id' => 4, 'body' => 'retry after 503']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$retry]] + EMPTY_INBOX));
         touch("$dir/alice-fail");
@@ -299,9 +321,25 @@ function testDoorbell(): void
         $lead = array_replace($message, ['id' => 5, 'from' => 'alice']);
         $chatter = array_replace($message, ['id' => 6, 'body' => 'acked chatter', 'ring' => false]);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$lead]] + EMPTY_INBOX));
+        $before = countReads($dir, 'alice');
+        event($stream, 'epoch-5', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        awaitReads($dir, 'alice', $before, 1);
         file_put_contents("$dir/alice-ack", json_encode(['messages' => [$chatter]] + EMPTY_INBOX));
         $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
         check($inbox['messages'] === [$chatter], 'surface acked messages when the ack batch contains no eligible ring');
+        $open = ['message_id' => 5, 'room' => 'project:1', 'from' => 'alice', 'body' => 'pending reminder'];
+        $due = time() + 2;
+        file_put_contents("$dir/alice-inbox", json_encode(['open' => [$open + ['next_ring_at' => $due]]] + EMPTY_INBOX));
+        $before = countReads($dir, 'alice');
+        event($stream, 'epoch-6', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        awaitReads($dir, 'alice', $before, 1);
+        $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        stillWaiting($waiter, 'reminder did not wake early');
+        check(countReads($dir, 'alice') === $before + 1, 'arming before the due time made no read');
+        stream_set_timeout($waiter, 4);
+        $inbox = answer($waiter, 200);
+        check(($inbox['reminders'][0]['message_id'] ?? null) === 5 && time() >= $due, 'reminder woke at its due time');
+        check(countReads($dir, 'alice') === $before + 2, 'the due reminder used one board read');
         check(answer(request($alice, '/inbox?wait=1&ring=1&session=parent', auth('alice')), 200)['timeout'], 'idle waiter times out');
         checkIdleAtCapacity($alice, $doorbells['alice']);
     } finally {

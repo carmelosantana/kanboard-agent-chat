@@ -13,6 +13,7 @@ final class CurlLoop
 
     private readonly CurlMultiHandle $multi;
     private array $callbacks = [];
+    private bool $added = false;
 
     public function __construct()
     {
@@ -23,10 +24,12 @@ final class CurlLoop
     {
         curl_multi_add_handle($this->multi, $handle);
         $this->callbacks[spl_object_id($handle)] = $complete;
+        $this->added = true;
     }
 
     public function tick(): void
     {
+        $this->added = false;
         curl_multi_exec($this->multi, $running);
         while ($message = curl_multi_info_read($this->multi)) {
             $handle = $message['handle'];
@@ -41,6 +44,9 @@ final class CurlLoop
     /** Return the time left to wait on PHP socket streams. */
     public function wait(float $now, float $deadline): float
     {
+        if ($this->added) {
+            return 0;
+        }
         if ($this->callbacks === []) {
             return max(0, $deadline - $now);
         }

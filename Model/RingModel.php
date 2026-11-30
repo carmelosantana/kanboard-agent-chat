@@ -75,7 +75,8 @@ final class RingModel extends Base
 
             $count = (int) $row['rerings'];
             $id = (int) $row['id'];
-            $due = (int) $row['next_ring_at'] <= $now;
+            $next = (int) $row['next_ring_at'];
+            $due = $next <= $now;
             $item = [
                 'message_id' => $id,
                 'room' => 'project:'.$row['project_id'],
@@ -88,18 +89,18 @@ final class RingModel extends Base
                 continue;
             }
 
-            $out['open'][] = $item;
-            if (! $due) {
-                continue;
-            }
-            if ($ack) {
-                $claim->execute(['open', $count + 1, $now + self::RERING_SECONDS, $userId, $id, $count]);
-                if ($claim->rowCount() !== 1) {
-                    continue;
+            if ($due) {
+                if ($ack) {
+                    $next = $now + self::RERING_SECONDS;
+                    $claim->execute(['open', $count + 1, $next, $userId, $id, $count]);
+                    if ($claim->rowCount() !== 1) {
+                        continue;
+                    }
                 }
+                // The hook renders the count as “re-ring N/3” alongside the original message.
+                $out['reminders'][] = $item + ['rerings' => $count + 1];
             }
-            // The hook renders the count as “re-ring N/3” alongside the original message.
-            $out['reminders'][] = $item + ['rerings' => $count + 1];
+            $out['open'][] = $item + ['next_ring_at' => $next];
         }
         return $out;
     }

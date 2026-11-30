@@ -8,7 +8,6 @@ final class Doorbell
 {
     private const REQUEST_LIMIT = 16384;
     private const CLIENT_LIMIT = 64;
-    private const RERING_SECONDS = 15;
     private const PARENT_FRESHNESS_SECONDS = 3600;
 
     private array $clients = [];
@@ -16,7 +15,12 @@ final class Doorbell
     private string $session;
     private int $sessionSeenAt = 0;
     private array $primaries = [];
-    private bool $checkInbox = false;
+    private string $inboxSession;
+    private bool $checkInbox = true;
+    private bool $refreshInbox;
+    private bool $pendingDelivery = false;
+    private bool $pendingRing = false;
+    private array $deferred = [];
     private bool $waking = false;
     private ?float $reminderAt = null;
     private WakeGuard $guard;
@@ -31,6 +35,8 @@ final class Doorbell
     ) {
         $this->guard = new WakeGuard($agent);
         $this->session = $stateFile !== null && is_file($stateFile) ? trim((string) file_get_contents($stateFile)) : '';
+        $this->inboxSession = $this->session;
+        $this->refreshInbox = $this->session !== '';
         if ($this->session !== '') {
             $this->sessionSeenAt = (int) @filemtime($stateFile);
         }
@@ -90,10 +96,8 @@ final class Doorbell
             }
 
             $this->curl->tick();
-            $this->checkInbox = $this->events->tick($now) || $this->checkInbox;
-            if (!$this->waking && $this->waiter !== null && ($this->checkInbox || ($this->reminderAt !== null && $now >= $this->reminderAt))) {
-                $this->wake($now);
-            }
+            $this->refreshInbox = $this->events->tick($now) || $this->refreshInbox;
+            $this->checkForWake($now);
         }
     }
 
@@ -179,21 +183,25 @@ final class Doorbell
                     return;
                 }
                 $this->supersede();
+                $this->selectInbox($session);
                 $this->waiter = $id;
-                $this->clients[$id]['session'] = $session;
                 $this->clients[$id]['ack'] = $ack;
                 $this->clients[$id]['ring'] = ($params['ring'] ?? '') === '1';
                 $this->clients[$id]['until'] = $now + $wait;
-                $this->wake($now);
                 return;
             }
             $this->clients[$id]['pending'] = true;
-            $this->inbox($session, $ack, $this->whenConnected($id, function (int $status, array $inbox) use ($id): void {
-                if ($status === 200) {
-                    $this->scheduleReminder($inbox, self::now());
+            $socket = $this->clients[$id]['socket'];
+            $this->inbox($session, $ack, function (int $status, array $inbox) use ($id, $socket, $session, $ack): void {
+                if ($status === 200 && $session === $this->inboxSession) {
+                    $this->remember($inbox, $ack);
                 }
-                $this->respond($id, $status, $inbox);
-            }));
+                if (($this->clients[$id]['socket'] ?? null) === $socket) {
+                    $this->respond($id, $status, $status === 200 ? $this->withDeferred($session, $inbox, $ack) : $inbox);
+                } elseif ($status === 200 && $ack) {
+                    $this->defer($session, $inbox);
+                }
+            });
             return;
         }
 
@@ -251,7 +259,11 @@ final class Doorbell
             }
             if ($this->session !== $session) {
                 $this->supersede();
-                $this->reminderAt = null;
+            }
+            $this->selectInbox($session);
+            if ($project !== null) {
+                // A new slot can expose messages that were already queued.
+                $this->checkInbox = true;
             }
             $this->session = $session;
             $this->sessionSeenAt = time();
@@ -289,70 +301,116 @@ final class Doorbell
             ));
     }
 
-    private function wake(float $now): void
+    private function selectInbox(string $session): void
     {
-        if ($this->waking) {
+        if ($session !== $this->inboxSession) {
+            $this->inboxSession = $session;
             $this->checkInbox = true;
+            $this->pendingDelivery = false;
+            $this->pendingRing = false;
+            $this->reminderAt = null;
+        }
+    }
+
+    private function checkForWake(float $now): void
+    {
+        $client = $this->waiter === null ? null : $this->clients[$this->waiter];
+        $pending = ($client['ring'] ?? true) ? $this->pendingRing : $this->pendingDelivery;
+        $armedAndDue = $client !== null && ($this->checkInbox || $pending || $now >= ($this->reminderAt ?? INF));
+        if ($this->waking || (!$this->refreshInbox && !$armedAndDue)) {
             return;
         }
+
+        $session = $this->inboxSession;
+        $ack = $client['ack'] ?? false;
+        $knownRing = $this->pendingRing;
         $this->waking = true;
+        $this->refreshInbox = false;
         $this->checkInbox = false;
         $this->reminderAt = null;
-        $client = $this->clients[$this->waiter];
+        $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing): void {
+            $this->waking = false;
+            if ($session !== $this->inboxSession) {
+                if ($status === 200 && $ack) {
+                    $this->defer($session, $inbox);
+                }
+                return;
+            }
 
-        // Peek first: a recovery read with only chatter or suppressed rings must not ack it.
-        $this->inbox($client['session'], false, function (int $status, array $inbox) use ($client): void {
             $id = $this->waiter;
-            if ($id === null || $this->clients[$id]['session'] !== $client['session']) {
-                $this->waking = false;
+            $waiter = $id === null ? null : $this->clients[$id];
+            if ($status !== 200) {
                 $this->checkInbox = true;
+                if ($id !== null) {
+                    $this->respond($id, $status, $inbox);
+                }
                 return;
             }
-            $client = $this->clients[$id];
-            $preview = $status === 200 && $client['ring']
-                ? (clone $this->guard)->filter($inbox, (int) self::now(), $this->primaries) : $inbox;
-            if ($status === 200 && $client['ack'] && ($preview['messages'] !== [] || $preview['reminders'] !== [])) {
-                $this->inbox($client['session'], true,
-                    fn (int $status, array $inbox) => $this->finishWake($client, $status, $inbox, true));
+
+            $this->remember($inbox, $ack);
+            // A recovery peek can finish after an acknowledging waiter arms.
+            if ($waiter === null || (!$ack && $waiter['ack'])) {
+                if ($ack) {
+                    $this->defer($session, $inbox);
+                }
                 return;
             }
-            $this->finishWake($client, $status, $inbox, false);
+            if ($waiter['ring']) {
+                $filtered = $this->guard->filter($inbox, (int) self::now(), $this->primaries);
+                if (!$this->hasDelivery($filtered) && !$knownRing) {
+                    // McpServer acknowledges the whole batch. Keep chatter and
+                    // guard-suppressed messages for the next explicit inbox read.
+                    if ($ack) {
+                        $this->defer($session, $inbox);
+                    }
+                    return;
+                }
+                if (!$ack || $this->hasDelivery($filtered)) {
+                    $inbox = $filtered;
+                }
+                // A known ring can vanish between recovery and ack. If a different
+                // batch was acknowledged, return it so the hook still sees it.
+            }
+            if ($this->hasDelivery($inbox)) {
+                $this->respond($id, 200, $waiter['ring'] ? $inbox : $this->withDeferred($session, $inbox, $ack));
+            }
         });
     }
 
-    private function finishWake(array $client, int $status, array $inbox, bool $acked): void
+    private function remember(array $inbox, bool $acked): void
     {
-        $this->waking = false;
-        $id = $this->waiter;
-        if ($id === null || $this->clients[$id]['session'] !== $client['session']) {
-            $this->checkInbox = true;
-            return;
-        }
-        if ($status !== 200) {
-            $this->checkInbox = true;
-            $this->respond($id, $status, $inbox);
-            return;
-        }
-        $now = self::now();
-        $this->scheduleReminder($inbox, $now);
-        if ($client['ring']) {
-            $filtered = $this->guard->filter($inbox, (int) $now, $this->primaries);
-            // The ack can return a different batch than the peek. Deliver it if
-            // filtering would otherwise silently consume the entire acked batch.
-            if (!$acked || $filtered['messages'] !== [] || $filtered['reminders'] !== []) {
-                $inbox = $filtered;
-            }
-        }
-        if ($inbox['messages'] !== [] || $inbox['reminders'] !== []) {
-            $this->respond($id, 200, $inbox);
+        $this->pendingDelivery = !$acked && $this->hasDelivery($inbox);
+        $this->pendingRing = $this->pendingDelivery && $this->hasDelivery(
+            (clone $this->guard)->filter($inbox, (int) self::now(), $this->primaries)
+        );
+        $next = array_column($inbox['open'], 'next_ring_at');
+        $this->reminderAt = $next === [] ? null : self::now() + max(0, min($next) - microtime(true));
+    }
+
+    private function hasDelivery(array $inbox): bool
+    {
+        return $inbox['messages'] !== [] || $inbox['reminders'] !== [];
+    }
+
+    private function defer(string $session, array $inbox): void
+    {
+        if ($this->hasDelivery($inbox)) {
+            $this->deferred[$session] = $this->withDeferred($session, $inbox, true);
         }
     }
 
-    private function scheduleReminder(array $inbox, float $now): void
+    private function withDeferred(string $session, array $inbox, bool $ack): array
     {
-        // The store computes due reminders on read. While a task is open, recheck at
-        // its re-ring cadence. Empty inboxes and ordinary chatter never start a timer.
-        $this->reminderAt = $inbox['open'] === [] ? null : ($this->reminderAt ?? $now + self::RERING_SECONDS);
+        if (!isset($this->deferred[$session])) {
+            return $inbox;
+        }
+        $deferred = $this->deferred[$session];
+        if ($ack) {
+            unset($this->deferred[$session]);
+        }
+        $inbox['messages'] = array_merge($deferred['messages'], $inbox['messages']);
+        $inbox['reminders'] = array_merge($deferred['reminders'], $inbox['reminders']);
+        return $inbox;
     }
 
     private function respond(int $id, int $status, array $data): void

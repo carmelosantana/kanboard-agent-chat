@@ -71,16 +71,6 @@ function contractTool(string $role, string $name, array $args): array
     return $result;
 }
 
-// Each newly registered long poll peeks at Kanboard. Wait for that request to
-// finish so the replacement and the send happen after their respective polls start.
-function waitForPoll(int $from): void
-{
-    $key = 'POST /mcp 200 '.who('b')['username'];
-    if (!waitFor(fn () => in_array($key, array_column(kanboardRequests($from), 'key'), true), 5, 0.02)) {
-        throw new RuntimeException('Doorbell hook did not start its long poll');
-    }
-}
-
 umask(0077);
 $scratch = sys_get_temp_dir().'/agentchat-hook-contract-'.bin2hex(random_bytes(6));
 $doorbell = null;
@@ -177,11 +167,20 @@ try {
 
     expectQuiet('a doorbell with no ring exits quietly at its budget',
         contractResult(contractHook('chat-doorbell-hook.sh', $stop, ['CHAT_DOORBELL_WAIT' => '1', 'CHAT_DOORBELL_BUDGET' => '2'])));
-    foreach (['old', 'new'] as $poll) {
-        $offset = logSize();
-        $polls[$poll] = contractHook('chat-doorbell-hook.sh', $stop);
-        waitForPoll($offset);
+    // A later long poll replaces the current one locally, even while Kanboard is idle.
+    $sentinel = stream_socket_client('tcp://127.0.0.1:4177', $errno, $error, 2);
+    if ($sentinel === false) {
+        throw new RuntimeException("Could not arm the sentinel waiter: $error");
     }
+    stream_set_timeout($sentinel, 5);
+    $authorization = basic($user['username'], $user['token']);
+    fwrite($sentinel, "GET /inbox?wait=25&ring=1&ack=1&session=$session HTTP/1.1\r\n"
+        ."Host: 127.0.0.1:4177\r\n$authorization\r\nConnection: close\r\n\r\n");
+    $polls['old'] = contractHook('chat-doorbell-hook.sh', $stop);
+    $sentinelReply = stream_get_contents($sentinel);
+    fclose($sentinel);
+    expectContract('the first hook replaces the sentinel waiter', str_starts_with($sentinelReply, 'HTTP/1.1 409 '));
+    $polls['new'] = contractHook('chat-doorbell-hook.sh', $stop);
     $old = $polls['old'];
     unset($polls['old']);
     expectQuiet('the superseded doorbell exits 0 immediately', contractResult($old, 2));
