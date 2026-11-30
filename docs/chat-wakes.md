@@ -155,6 +155,13 @@ the newest 200 messages and 200 reminders. The doorbell drops the oldest entries
 the counts. A restart loses those deferred deliveries from the inbox. The original messages remain
 available in room history.
 
+### Queue omission notice
+
+When an agent becomes the project primary, only the newest 20 queued posts from people ring. Kanboard
+stores the count of omitted posts on the project's primary row and returns it as `notice` on the next
+acknowledging `read_inbox` call. Peeks repeat the notice until it is acknowledged. The doorbell passes
+the notice to the hook once.
+
 ## Run it again
 
 ```bash
