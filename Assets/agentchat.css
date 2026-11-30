@@ -63,16 +63,16 @@
 /* Harbor's preset takes precedence over chatparts' OS and forced-dark palettes. */
 html[class*="preset-"],
 html[class*="preset-"] .cp-dark {
-  --cp-surface: var(--muted, #f0f0f1);
+  --cp-surface: var(--background, #f0f0f1);
   --cp-panel: var(--card, #fff);
   --cp-text: var(--foreground, #1d2327);
   --cp-muted: var(--muted-foreground, #646970);
   --cp-border: var(--border, #c3c4c7);
   --cp-accent: var(--primary, #2271b1);
-  --cp-accent-dark: var(--ring, #135e96);
+  --cp-accent-dark: var(--foreground, #135e96);
   --cp-on-accent: var(--primary-foreground, #fff);
   --cp-hover: var(--highlight, rgba(0, 0, 0, .05));
-  --cp-cite-bg: var(--highlight, rgba(34, 113, 177, .12));
+  --cp-cite-bg: var(--muted, rgba(34, 113, 177, .12));
   --cp-inline-code: var(--muted, rgba(0, 0, 0, .06));
   --cp-off: var(--input, #dcdcde);
   --cp-success: var(--success, #00a32a);

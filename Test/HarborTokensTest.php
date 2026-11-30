@@ -6,28 +6,44 @@ use Kanboard\Core\Http\Request;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\AgentChat\Model\ProjectSettings;
 use Kanboard\Plugin\AgentChat\Plugin;
+use Kanboard\Plugin\Harbor\Test\Support\Contrast;
 
 class HarborTokensTest extends Base
 {
     private const KIT_TOKENS = [
-        'muted', 'card', 'foreground', 'muted-foreground', 'border', 'primary', 'ring',
-        'primary-foreground', 'highlight', 'input', 'success', 'warning',
-        'destructive-text', 'radius-lg', 'shadow-md',
+        '--cp-surface' => 'background',
+        '--cp-panel' => 'card',
+        '--cp-text' => 'foreground',
+        '--cp-muted' => 'muted-foreground',
+        '--cp-border' => 'border',
+        '--cp-accent' => 'primary',
+        '--cp-accent-dark' => 'foreground',
+        '--cp-on-accent' => 'primary-foreground',
+        '--cp-hover' => 'highlight',
+        '--cp-cite-bg' => 'muted',
+        '--cp-inline-code' => 'muted',
+        '--cp-off' => 'input',
+        '--cp-success' => 'success',
+        '--cp-warning' => 'warning',
+        '--cp-error' => 'destructive-text',
+        '--cp-radius' => 'radius-lg',
+        '--cp-shadow' => 'shadow-md',
     ];
 
     public function testOwnCssHexOnlyAsTokenFallbacks(): void
     {
         $tokens = PLUGINS_DIR.'/Harbor/Assets/css/tokens.css';
+        $kitTokens = array_unique(self::KIT_TOKENS);
         if (is_readable($tokens)) {
             $harbor = file_get_contents($tokens);
-            foreach (self::KIT_TOKENS as $token) {
+            foreach ($kitTokens as $token) {
                 $this->assertMatchesRegularExpression('~^\s*--'.$token.'\s*:~m', $harbor);
             }
         }
 
         $css = $this->css();
         $this->assertDoesNotMatchRegularExpression('~\bvar\(\s*--[\w-]+\s*\)~', $css);
-        $kitVar = '~var\(\s*--(?:'.implode('|', self::KIT_TOKENS).')\s*,[^()]*(?:\([^()]*\)[^()]*)*\)~';
+        $kitVar = '~var\(\s*--(?:'.implode('|', $kitTokens).')\s*,[^()]*(?:\([^()]*\)[^()]*)*\)~';
         $outsideKitVars = preg_replace($kitVar, 'var()', $css);
         $this->assertDoesNotMatchRegularExpression('~#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(~i', $outsideKitVars);
     }
@@ -102,7 +118,7 @@ class HarborTokensTest extends Base
         preg_match('~:root\s*\{([^}]*)\}~', $vendor, $root);
         $defaults = $this->palette($root[1]);
         unset($defaults['--cp-code-bg'], $defaults['--cp-code-text'], $defaults['--cp-mono']);
-        $this->assertCount(17, $defaults);
+        $this->assertEqualsCanonicalizing(array_keys($defaults), array_keys(self::KIT_TOKENS));
 
         $css = $this->css();
         $preset = 'html[class*="preset-"]';
@@ -114,15 +130,11 @@ class HarborTokensTest extends Base
             if ($aliases === []) {
                 continue;
             }
-            $expectedAliases = [
-                '--cp-hover' => 'var(--highlight, '.$defaults['--cp-hover'].')',
-                '--cp-error' => 'var(--destructive-text, '.$defaults['--cp-error'].')',
-            ];
-            $this->assertEquals($expectedAliases, array_intersect_key($aliases, $expectedAliases));
             foreach ($defaults as $property => $fallback) {
                 $this->assertArrayHasKey($property, $aliases);
+                $token = self::KIT_TOKENS[$property];
                 $this->assertMatchesRegularExpression(
-                    '~^var\(--(?:'.implode('|', self::KIT_TOKENS).'),\s*'.preg_quote($fallback, '~').'\)$~',
+                    '~^var\(--'.$token.',\s*'.preg_quote($fallback, '~').'\)$~',
                     $aliases[$property],
                     $property
                 );
@@ -134,6 +146,51 @@ class HarborTokensTest extends Base
             }
         }
         $this->assertEqualsCanonicalizing($allowedSelectors, $covered, 'Each selector must alias --cp-surface and the rest of the chat palette.');
+    }
+
+    public function testChatPaletteContrastInHarborPresets(): void
+    {
+        $harbor = PLUGINS_DIR.'/Harbor';
+        $tokensFile = $harbor.'/Assets/css/tokens.css';
+        $contrastHelper = $harbor.'/Test/Support/Contrast.php';
+        if (!is_readable($tokensFile) || !is_readable($contrastHelper)) {
+            $this->markTestSkipped('Requires the Harbor checkout and its contrast test helper.');
+        }
+        require_once $contrastHelper;
+        $css = preg_replace('~/\*.*?\*/~s', '', file_get_contents($tokensFile));
+
+        foreach ([':root', 'html.theme-light', 'html.preset-shadcn', 'html.preset-shadcn.theme-light'] as $selector) {
+            preg_match_all('~^'.preg_quote($selector, '~').'\s*\{([^}]+)\}~m', $css, $rules);
+            preg_match_all('~^\s*--([\w-]+):\s*([^;]+);~m', implode("\n", $rules[1]), $declarations);
+            $tokens = array_combine($declarations[1], $declarations[2]);
+            $color = static function (string $property) use ($tokens): string {
+                $value = $tokens[self::KIT_TOKENS['--cp-'.$property]];
+                if (preg_match('~^var\(--([\w-]+)\)$~', $value, $reference)) {
+                    return $tokens[$reference[1]];
+                }
+
+                return $value;
+            };
+
+            foreach ([
+                ['accent-dark', 'cite-bg'],
+                ['error', 'surface'],
+                ['success', 'surface'],
+                ['muted', 'surface'],
+                ['on-accent', 'accent-dark'],
+            ] as [$text, $background]) {
+                $ratio = Contrast::ratio($color($text), $color($background));
+                $this->assertGreaterThanOrEqual(4.5, $ratio, "$selector: --cp-$text on --cp-$background");
+            }
+
+            $black = 'hsl(0 0% 0%)';
+            $this->assertLessThanOrEqual(
+                Contrast::ratio($color('panel'), $black),
+                Contrast::ratio($color('surface'), $black),
+                "$selector: drawer surface brightness must not exceed panel brightness"
+            );
+            $this->assertNotSame($color('accent'), $color('accent-dark'), "$selector: send hover background");
+        }
     }
 
     private function css(): string
