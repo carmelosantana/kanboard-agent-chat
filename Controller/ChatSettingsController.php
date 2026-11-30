@@ -25,6 +25,18 @@ use Kanboard\Plugin\AgentChat\Model\ProjectSettings;
  */
 class ChatSettingsController extends BaseController
 {
+    // Display defaults for the limits form. SettingsContractTest compares them to LimitsSettings.
+    private const LIMIT_DEFAULTS = [
+        LimitsSettings::QUESTIONS_PER_HOUR => 30,
+        LimitsSettings::MAX_CONCURRENT_PER_USER => 1,
+        LimitsSettings::MAX_CONCURRENT_INSTANCE => 4,
+        LimitsSettings::MAX_RUN_SECONDS => 90,
+        LimitsSettings::MAX_ITERATIONS => 6,
+        LimitsSettings::MAX_TOOL_CALLS_PER_RUN => 8,
+        LimitsSettings::MAX_TOOL_CALLS_PER_TURN => 4,
+        LimitsSettings::MAX_RESPONSE_BYTES => 262144,
+    ];
+
     public function project(array $values = [], array $errors = [], int $status = 200): void
     {
         $project = $this->managedProject();
@@ -78,6 +90,7 @@ class ChatSettingsController extends BaseController
         $this->response->html($this->helper->layout->config('AgentChat:settings/global', [
             'title' => t('Settings').' &gt; '.t('Chat limits'),
             'values' => $values + (new LimitsSettings($this->container))->values(),
+            'defaults' => self::LIMIT_DEFAULTS,
             'errors' => $errors,
         ]), $status);
     }

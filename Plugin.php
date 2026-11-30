@@ -42,6 +42,11 @@ class Plugin extends Base
         $this->route->addRoute('settings/chat', 'ChatSettingsController', 'limits', 'AgentChat');
         $this->projectAccessMap->add('ChatSettingsController', ['project', 'saveProject'], Role::PROJECT_MANAGER);
         $this->applicationAccessMap->add('ChatSettingsController', ['limits', 'saveLimits'], Role::APP_ADMIN);
+        $this->hook->on('kit:modules', fn (string $controller, ?string $plugin): array =>
+            $controller === 'ChatSettingsController' && $plugin === 'AgentChat' && strcasecmp($this->router->getAction(), 'limits') === 0
+                ? ['settings']
+                : []
+        );
         $this->removeChatFilesWithProjects();
         // AiConnector's model routing picks the bot's profile (AiGate::botProfile); core's hook,
         // so this is harmless without AiConnector.

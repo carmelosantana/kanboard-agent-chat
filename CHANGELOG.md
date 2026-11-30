@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Chat limits use Harbor's settings kit, with defaults, units and validation shown beside each field.
+- Chat colours follow the active Harbor preset when Harbor is installed.
+
 ## 0.3.0 — 2026-11-30
 
 - Bot runs are attributed for Purser: each run's provider requests carry the feature

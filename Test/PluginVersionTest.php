@@ -32,6 +32,7 @@ class PluginVersionTest extends Base
         $this->assertSame([
             ['plugin' => 'AiConnector', 'min_version' => '1.7.0', 'reason' => 'Project bot answers, and attributes its AI spend for Purser'],
             ['plugin' => 'Agents', 'min_version' => '0.5.0', 'reason' => 'Agent badges'],
+            ['plugin' => 'Harbor', 'min_version' => '2.3.0', 'reason' => "settings pages and chat colours follow the suite's design system"],
         ], $json['recommends']);
     }
 
