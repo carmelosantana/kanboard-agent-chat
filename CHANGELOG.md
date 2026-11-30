@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-11-30
 
 - Bot runs are attributed for Purser: each run's provider requests carry the feature
   `agentchat.bot`, the room's project, the drawer's task, the run and the asker, and the first
