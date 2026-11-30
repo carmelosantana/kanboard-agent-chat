@@ -5,17 +5,13 @@ declare(strict_types=1);
 namespace AgentChat\Doorbell;
 
 use CurlHandle;
-use CurlMultiHandle;
 
 /** One user stream. The hub ticket is single use, so every retry asks Kanboard for a new one. */
 final class EventStream
 {
     private const RETRY_SECONDS = 0.25;
     private const MAX_RETRY_SECONDS = 10.0;
-    private const LOCAL_WAIT_SECONDS = 0.025;
-
-    private readonly CurlMultiHandle $multi;
-    private ?CurlHandle $connection = null;
+    private bool $connecting = false;
     private string $cursor = '';
     private string $buffer = '';
     private bool $connected = false;
@@ -23,55 +19,37 @@ final class EventStream
     private float $retryAt = 0;
     private float $delay = self::RETRY_SECONDS;
 
-    public function __construct(private readonly Kanboard $board, private readonly string $url)
-    {
-        $this->multi = curl_multi_init();
-    }
+    public function __construct(
+        private readonly Kanboard $board,
+        private readonly string $url,
+        private readonly CurlLoop $curl,
+    ) {}
 
-    /** Block for SSE activity and return the remaining time to wait on local sockets. */
-    public function wait(float $now, float $deadline): float
+    public function deadline(): float
     {
-        if ($this->connection === null) {
-            return max(0, min($deadline, $this->retryAt) - $now);
-        }
-        // PHP cannot select curl sockets and PHP streams together. Bound the curl
-        // wait so a local hook gets serviced promptly even on a quiet event stream.
-        $until = min($deadline, $now + self::LOCAL_WAIT_SECONDS);
-        $timeout = $until - $now;
-        if ($timeout <= 0 || curl_multi_select($this->multi, $timeout) > 0) {
-            return 0;
-        }
-        // Curl can return early when it has no descriptors yet.
-        return max(0, $until - hrtime(true) / 1e9);
+        return $this->connecting ? INF : $this->retryAt;
     }
 
     public function tick(float $now): bool
     {
-        if ($this->connection === null && $now >= $this->retryAt) {
-            $this->open();
-            if ($this->connection === null) {
-                $this->retry(hrtime(true) / 1e9);
-            }
+        if (!$this->connecting && $now >= $this->retryAt) {
+            $this->connecting = true;
+            $this->board->ticket(function (?string $ticket): void {
+                if ($ticket === null) {
+                    $this->retry();
+                } else {
+                    $this->open($ticket);
+                }
+            });
         }
-        if ($this->connection !== null) {
-            curl_multi_exec($this->multi, $running);
-            if (!$running) {
-                curl_multi_remove_handle($this->multi, $this->connection);
-                $this->connection = null;
-                $this->retry($now);
-            }
-        }
+
         $rang = $this->rang;
         $this->rang = false;
         return $rang;
     }
 
-    private function open(): void
+    private function open(string $ticket): void
     {
-        $ticket = $this->board->ticket();
-        if ($ticket === null) {
-            return;
-        }
         $query = ['ticket' => $ticket];
         if ($this->cursor !== '') {
             $query['after'] = $this->cursor;
@@ -79,8 +57,8 @@ final class EventStream
 
         $this->connected = false;
         $this->buffer = '';
-        $this->connection = curl_init($this->url.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986));
-        curl_setopt_array($this->connection, [
+        $connection = curl_init($this->url.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986));
+        curl_setopt_array($connection, [
             CURLOPT_HTTPHEADER => ['Accept: text/event-stream'],
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_LOW_SPEED_LIMIT => 1,
@@ -95,14 +73,15 @@ final class EventStream
             },
         ]);
         if (strtolower((string) parse_url($this->url, PHP_URL_SCHEME)) === 'http') {
-            curl_setopt($this->connection, CURLOPT_PROXY, '');
+            curl_setopt($connection, CURLOPT_PROXY, '');
         }
-        curl_multi_add_handle($this->multi, $this->connection);
+        $this->curl->add($connection, $this->retry(...));
     }
 
-    private function retry(float $now): void
+    private function retry(): void
     {
-        $this->retryAt = $now + $this->delay;
+        $this->connecting = false;
+        $this->retryAt = hrtime(true) / 1e9 + $this->delay;
         $this->delay = min(self::MAX_RETRY_SECONDS, 2 * $this->delay);
     }
 

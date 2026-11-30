@@ -40,7 +40,8 @@ if (PHP_SAPI === 'cli-server') {
     $record = static fn () => file_put_contents("$dir/log", json_encode([$params['name'], $user, $args])."\n", FILE_APPEND);
     if ($params['name'] === 'read_inbox') {
         if (is_file("$dir/$user-delay")) {
-            usleep(320000);
+            touch("$dir/$user-read-started");
+            usleep(500000);
         }
         if (@unlink("$dir/$user-fail")) {
             $record();
@@ -258,7 +259,18 @@ function testDoorbell(): void
         $pending = array_replace($message, ['id' => 3, 'body' => 'already waiting']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$pending]] + EMPTY_INBOX));
         touch("$dir/alice-delay");
-        $inbox = answer(request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice')), 200);
+        $slowWaiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        $deadline = microtime(true) + 1;
+        while (!is_file("$dir/alice-read-started") && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        check(is_file("$dir/alice-read-started"), 'the slow read is in flight');
+        $started = microtime(true);
+        answer(request($alice, '/healthz', auth('alice')), 200);
+        $elapsed = (microtime(true) - $started) * 1000;
+        check($elapsed < 200, sprintf('healthz took %.1f ms during a board read', $elapsed));
+        printf("  healthz during a slow board read %.1f ms\n", $elapsed);
+        $inbox = answer($slowWaiter, 200);
         unlink("$dir/alice-delay");
         check($inbox['messages'] === [$pending], 'arm delivers a pending ring even with a slow board and no hint');
 

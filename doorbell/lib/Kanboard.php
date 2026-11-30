@@ -4,28 +4,38 @@ declare(strict_types=1);
 
 namespace AgentChat\Doorbell;
 
+use CurlHandle;
+
 final class Kanboard
 {
     public function __construct(
         private readonly string $base,
         private readonly string $authorization,
+        private readonly CurlLoop $curl,
     ) {}
 
-    public function ticket(): ?string
+    public function ticket(callable $complete): void
     {
-        [$status, $result] = $this->post('/realtime/ticket', null);
-        $ticket = $result['ticket'] ?? null;
-        return $status === 200 && is_string($ticket) && $ticket !== '' ? $ticket : null;
+        $this->post('/realtime/ticket', null, static function (int $status, ?array $result) use ($complete): void {
+            $ticket = $result['ticket'] ?? null;
+            $complete($status === 200 && is_string($ticket) && $ticket !== '' ? $ticket : null);
+        });
     }
 
-    public function tool(string $name, array $arguments): array
+    public function tool(string $name, array $arguments, callable $complete): void
     {
-        [$status, $reply] = $this->post('/mcp', [
+        $this->post('/mcp', [
             'jsonrpc' => '2.0',
             'id' => 1,
             'method' => 'tools/call',
             'params' => ['name' => $name, 'arguments' => $arguments],
-        ]);
+        ], static function (int $status, ?array $reply) use ($name, $complete): void {
+            $complete(...self::toolResult($name, $status, $reply));
+        });
+    }
+
+    private static function toolResult(string $name, int $status, ?array $reply): array
+    {
         if ($status === 401 || $status === 403) {
             return [401, ['error' => 'Kanboard refused the credential']];
         }
@@ -44,7 +54,7 @@ final class Kanboard
         return [200, $data];
     }
 
-    private function post(string $route, ?array $body): array
+    private function post(string $route, ?array $body, callable $complete): void
     {
         $request = curl_init($this->base.$route);
         curl_setopt_array($request, [
@@ -59,7 +69,9 @@ final class Kanboard
         if (strtolower((string) parse_url($this->base, PHP_URL_SCHEME)) === 'http') {
             curl_setopt($request, CURLOPT_PROXY, '');
         }
-        $response = curl_exec($request);
-        return [curl_getinfo($request, CURLINFO_RESPONSE_CODE), json_decode((string) $response, true)];
+        $this->curl->add($request, static function (CurlHandle $handle, int $result) use ($complete): void {
+            $response = $result === CURLE_OK ? json_decode((string) curl_multi_getcontent($handle), true) : null;
+            $complete(curl_getinfo($handle, CURLINFO_RESPONSE_CODE), is_array($response) ? $response : null);
+        });
     }
 }

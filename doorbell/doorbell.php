@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use AgentChat\Doorbell\Config;
+use AgentChat\Doorbell\CurlLoop;
 use AgentChat\Doorbell\Doorbell;
 use AgentChat\Doorbell\EventStream;
 use AgentChat\Doorbell\Kanboard;
@@ -13,6 +14,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require __DIR__.'/lib/Config.php';
+require __DIR__.'/lib/CurlLoop.php';
 require __DIR__.'/lib/Kanboard.php';
 require __DIR__.'/lib/EventStream.php';
 require __DIR__.'/lib/WakeGuard.php';
@@ -42,7 +44,8 @@ if ($server === false) {
 }
 
 $authorization = 'Basic '.base64_encode("$agent:$token");
-$board = new Kanboard($boardUrl, $authorization);
-$events = new EventStream($board, $streamUrl);
+$curl = new CurlLoop();
+$board = new Kanboard($boardUrl, $authorization, $curl);
+$events = new EventStream($board, $streamUrl, $curl);
 $stateFile = $stateDir ? $stateDir.'/orchestrator' : null;
-(new Doorbell($board, $events, $authorization, $stateFile, $agent))->serve($server);
+(new Doorbell($board, $events, $curl, $authorization, $stateFile, $agent))->serve($server);

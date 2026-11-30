@@ -17,12 +17,14 @@ final class Doorbell
     private int $sessionSeenAt = 0;
     private array $primaries = [];
     private bool $checkInbox = false;
+    private bool $waking = false;
     private ?float $reminderAt = null;
     private WakeGuard $guard;
 
     public function __construct(
         private readonly Kanboard $board,
         private readonly EventStream $events,
+        private readonly CurlLoop $curl,
         private readonly string $authorization,
         private readonly ?string $stateFile,
         string $agent,
@@ -42,7 +44,10 @@ final class Doorbell
             $read = count($this->clients) < self::CLIENT_LIMIT ? [$server] : [];
             $write = [];
             $now = self::now();
-            $deadline = $this->waiter !== null && $this->reminderAt !== null ? $this->reminderAt : INF;
+            $deadline = $this->events->deadline();
+            if (!$this->waking && $this->waiter !== null && $this->reminderAt !== null) {
+                $deadline = min($deadline, $this->reminderAt);
+            }
             foreach ($this->clients as $client) {
                 $deadline = min($deadline, $client['until']);
                 if (isset($client['response'])) {
@@ -51,7 +56,7 @@ final class Doorbell
                     $read[] = $client['socket'];
                 }
             }
-            $remaining = $this->events->wait($now, $deadline);
+            $remaining = $this->curl->wait($now, $deadline);
             $microseconds = (int) ceil($remaining * 1e6);
             $except = null;
             if (@stream_select($read, $write, $except, intdiv($microseconds, 1000000), $microseconds % 1000000) === false) {
@@ -84,8 +89,9 @@ final class Doorbell
                 }
             }
 
+            $this->curl->tick();
             $this->checkInbox = $this->events->tick($now) || $this->checkInbox;
-            if ($this->waiter !== null && ($this->checkInbox || ($this->reminderAt !== null && $now >= $this->reminderAt))) {
+            if (!$this->waking && $this->waiter !== null && ($this->checkInbox || ($this->reminderAt !== null && $now >= $this->reminderAt))) {
                 $this->wake($now);
             }
         }
@@ -107,7 +113,7 @@ final class Doorbell
             $this->close($id);
             return;
         }
-        if ($id === $this->waiter || isset($this->clients[$id]['response'])) {
+        if ($id === $this->waiter || isset($this->clients[$id]['pending'])) {
             return;
         }
         $this->clients[$id]['input'] .= $bytes;
@@ -181,11 +187,13 @@ final class Doorbell
                 $this->wake($now);
                 return;
             }
-            [$status, $inbox] = $this->inbox($session, $ack);
-            if ($status === 200) {
-                $this->scheduleReminder($inbox, $now);
-            }
-            $this->respond($id, $status, $inbox);
+            $this->clients[$id]['pending'] = true;
+            $this->inbox($session, $ack, $this->whenConnected($id, function (int $status, array $inbox) use ($id): void {
+                if ($status === 200) {
+                    $this->scheduleReminder($inbox, self::now());
+                }
+                $this->respond($id, $status, $inbox);
+            }));
             return;
         }
 
@@ -194,12 +202,17 @@ final class Doorbell
             return;
         }
 
-        [$status, $data] = match ([$method, $path]) {
-            ['GET', '/healthz'] => [200, ['ok' => true]],
-            ['GET', '/leases'] => $this->board->tool('chat_read', ['action' => 'leases']),
-            default => [404, ['error' => 'unknown route']],
-        };
-        $this->respond($id, $status, $data);
+        if ($method === 'GET' && $path === '/leases') {
+            $this->clients[$id]['pending'] = true;
+            $this->board->tool('chat_read', ['action' => 'leases'], $this->whenConnected($id,
+                fn (int $status, array $data) => $this->respond($id, $status, $data)));
+            return;
+        }
+        if ($method === 'GET' && $path === '/healthz') {
+            $this->respond($id, 200, ['ok' => true]);
+            return;
+        }
+        $this->respond($id, 404, ['error' => 'unknown route']);
     }
 
     private function claim(int $id, string $body, ?int $project): void
@@ -210,15 +223,24 @@ final class Doorbell
             return;
         }
 
-        $data = ['orchestrator' => ['session' => $session]];
-        if ($project !== null) {
-            [$status, $data] = $this->board->tool('chat_write', ['action' => 'claim_project', 'project_id' => $project, 'session' => $session]);
-            if ($status !== 200) {
-                $this->respond($id, $status, $data);
-                return;
-            }
-            $this->primaries["project:$project"] = $data['primary'] ?? null;
+        if ($project === null) {
+            $this->finishClaim($id, $session, null, ['orchestrator' => ['session' => $session]]);
+            return;
         }
+        $this->clients[$id]['pending'] = true;
+        $this->board->tool('chat_write', ['action' => 'claim_project', 'project_id' => $project, 'session' => $session],
+            $this->whenConnected($id, function (int $status, array $data) use ($id, $session, $project): void {
+                if ($status !== 200) {
+                    $this->respond($id, $status, $data);
+                    return;
+                }
+                $this->primaries["project:$project"] = $data['primary'] ?? null;
+                $this->finishClaim($id, $session, $project, $data);
+            }));
+    }
+
+    private function finishClaim(int $id, string $session, ?int $project, array $data): void
+    {
         if ($project === null || $this->session === $session || !$this->hasFreshParent()) {
             if ($this->stateFile !== null) {
                 $temp = $this->stateFile.'.tmp';
@@ -249,48 +271,75 @@ final class Doorbell
         return $this->session !== '' && $this->sessionSeenAt > time() - self::PARENT_FRESHNESS_SECONDS;
     }
 
-    private function inbox(string $session, bool $ack): array
+    private function whenConnected(int $id, callable $complete): callable
     {
-        [$status, $data] = $this->board->tool('read_inbox', ['session' => $session, 'ack' => $ack]);
-        return [$status, $status === 200 ? array_intersect_key($data, self::emptyInbox()) + self::emptyInbox() : $data];
+        $socket = $this->clients[$id]['socket'];
+        return function (int $status, array $data) use ($id, $socket, $complete): void {
+            if (($this->clients[$id]['socket'] ?? null) === $socket) {
+                $complete($status, $data);
+            }
+        };
+    }
+
+    private function inbox(string $session, bool $ack, callable $complete): void
+    {
+        $this->board->tool('read_inbox', ['session' => $session, 'ack' => $ack],
+            static fn (int $status, array $data) => $complete(
+                $status, $status === 200 ? array_intersect_key($data, self::emptyInbox()) + self::emptyInbox() : $data
+            ));
     }
 
     private function wake(float $now): void
     {
+        if ($this->waking) {
+            $this->checkInbox = true;
+            return;
+        }
+        $this->waking = true;
+        $this->checkInbox = false;
         $this->reminderAt = null;
-        $id = $this->waiter;
-        $client = $this->clients[$id];
-        $time = (int) $now;
+        $client = $this->clients[$this->waiter];
 
         // Peek first: a recovery read with only chatter or suppressed rings must not ack it.
-        [$status, $inbox] = $this->inbox($client['session'], false);
+        $this->inbox($client['session'], false, function (int $status, array $inbox) use ($client): void {
+            $id = $this->waiter;
+            if ($id === null || $this->clients[$id]['session'] !== $client['session']) {
+                $this->waking = false;
+                $this->checkInbox = true;
+                return;
+            }
+            $client = $this->clients[$id];
+            $preview = $status === 200 && $client['ring']
+                ? (clone $this->guard)->filter($inbox, (int) self::now(), $this->primaries) : $inbox;
+            if ($status === 200 && $client['ack'] && ($preview['messages'] !== [] || $preview['reminders'] !== [])) {
+                $this->inbox($client['session'], true,
+                    fn (int $status, array $inbox) => $this->finishWake($client, $status, $inbox, true));
+                return;
+            }
+            $this->finishWake($client, $status, $inbox, false);
+        });
+    }
+
+    private function finishWake(array $client, int $status, array $inbox, bool $acked): void
+    {
+        $this->waking = false;
+        $id = $this->waiter;
+        if ($id === null || $this->clients[$id]['session'] !== $client['session']) {
+            $this->checkInbox = true;
+            return;
+        }
         if ($status !== 200) {
             $this->checkInbox = true;
             $this->respond($id, $status, $inbox);
             return;
         }
-        $preview = $client['ring'] ? (clone $this->guard)->filter($inbox, $time, $this->primaries) : $inbox;
-        if ($preview['messages'] === [] && $preview['reminders'] === []) {
-            $this->checkInbox = false;
-            $this->scheduleReminder($inbox, $now);
-            return;
-        }
-
-        if ($client['ack']) {
-            [$status, $inbox] = $this->inbox($client['session'], true);
-            if ($status !== 200) {
-                $this->checkInbox = true;
-                $this->respond($id, $status, $inbox);
-                return;
-            }
-        }
-        $this->checkInbox = false;
+        $now = self::now();
         $this->scheduleReminder($inbox, $now);
         if ($client['ring']) {
-            $filtered = $this->guard->filter($inbox, $time, $this->primaries);
+            $filtered = $this->guard->filter($inbox, (int) $now, $this->primaries);
             // The ack can return a different batch than the peek. Deliver it if
             // filtering would otherwise silently consume the entire acked batch.
-            if (!$client['ack'] || $filtered['messages'] !== [] || $filtered['reminders'] !== []) {
+            if (!$acked || $filtered['messages'] !== [] || $filtered['reminders'] !== []) {
                 $inbox = $filtered;
             }
         }
