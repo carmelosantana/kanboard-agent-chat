@@ -150,7 +150,9 @@ try {
         && str_contains($context, 'open tasks awaiting your reply') && str_contains($context, 'please run the gates'), $again);
     contractTool('b', 'send_message', ['room' => $room, 'body' => 'gates complete', 'sender_session' => $session]);
 
-    contractTool('human', 'send_message', ['room' => $room, 'body' => 'fyi only']);
+    $chatterSession = "$session-c";
+    contractTool('c', 'chat_write', ['action' => 'claim_project', 'project_id' => $project, 'session' => $chatterSession]);
+    contractTool('c', 'send_message', ['room' => $room, 'body' => 'fyi only', 'sender_session' => $chatterSession]);
     expectQuiet('Stop ignores plain chatter', contractResult(contractHook('chat-stop-hook.sh', $stop)));
     contractTool('human', 'send_message', $ask + ['body' => 'one more thing']);
     expectQuiet('an active Stop hook continuation stays silent',
@@ -164,6 +166,14 @@ try {
         && str_contains($reason, "one more thing — $replyHint") && str_contains($reason, 'fyi only'), $blocked);
     expectQuiet('a second Stop does not deliver the acked ring', contractResult(contractHook('chat-stop-hook.sh', $stop)));
     contractTool('b', 'send_message', ['room' => $room, 'body' => 'handled', 'sender_session' => $session]);
+
+    contractTool('human', 'send_message', ['room' => $room, 'body' => 'human update']);
+    $blocked = contractResult(contractHook('chat-stop-hook.sh', $stop));
+    $output = json_decode($blocked[1], true) ?? [];
+    expectContract('Stop exits 0 and blocks the primary for an unmentioned human post',
+        $blocked[0] === 0 && $blocked[2] === '' && ($output['decision'] ?? null) === 'block'
+        && str_contains($output['reason'] ?? '', "human update — $replyHint"), $blocked);
+    contractTool('b', 'send_message', ['room' => $room, 'body' => 'update handled', 'sender_session' => $session]);
 
     expectQuiet('a doorbell with no ring exits quietly at its budget',
         contractResult(contractHook('chat-doorbell-hook.sh', $stop, ['CHAT_DOORBELL_WAIT' => '1', 'CHAT_DOORBELL_BUDGET' => '2'])));
