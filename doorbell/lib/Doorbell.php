@@ -10,6 +10,7 @@ final class Doorbell
     private const CLIENT_LIMIT = 64;
     private const PARENT_FRESHNESS_SECONDS = 3600;
     private const INBOX_FRESHNESS_SECONDS = 1800;
+    private const DEFERRED_LIMIT = 200;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -406,7 +407,14 @@ final class Doorbell
     private function defer(string $session, array $inbox): void
     {
         if ($this->hasDelivery($inbox)) {
-            $this->deferred[$session] = $this->withDeferred($session, $inbox, true);
+            $batch = $this->withDeferred($session, $inbox, true);
+            foreach (['messages', 'reminders'] as $kind) {
+                $dropped = count($batch[$kind]) - self::DEFERRED_LIMIT;
+                if ($dropped > 0) {
+                    fwrite(STDERR, "doorbell: dropped $dropped deferred $kind\n");
+                }
+                $this->deferred[$session][$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
+            }
         }
     }
 

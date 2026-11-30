@@ -376,6 +376,23 @@ function testDoorbell(): void
         check(($inbox['reminders'][0]['message_id'] ?? null) === 5 && time() >= $due, 'reminder woke at its due time');
         check(countReads($dir, 'alice') === $before + 2, 'the due reminder used one board read');
         check(answer(request($alice, '/inbox?wait=1&ring=1&session=parent', auth('alice')), 200)['timeout'], 'idle waiter times out');
+
+        $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        stillWaiting($waiter, 'waiter armed before deferred chatter');
+        foreach ([1000, 1110] as $batch => $firstId) {
+            $chatter = array_map(static fn (int $id): array => array_replace($message, [
+                'id' => $id, 'body' => "update $id", 'ring' => false,
+            ]), range($firstId, $firstId + 109));
+            file_put_contents("$dir/alice-inbox", json_encode(['messages' => $chatter] + EMPTY_INBOX));
+            $before = countReads($dir, 'alice');
+            event($stream, 'epoch-'.(8 + $batch), 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+            awaitReads($dir, 'alice', $before, 1);
+            stillWaiting($waiter, 'acked chatter did not wake');
+        }
+        $inbox = answer(request($alice, '/inbox?ack=1&session=parent', auth('alice')), 200);
+        check(array_column($inbox['messages'], 'id') === range(1020, 1219), 'deferred inbox retains only the newest 200 messages');
+        check(str_contains(file_get_contents("$dir/alice.err"), 'dropped 20 deferred messages'), 'deferred overflow logs the drop count');
+        fclose($waiter);
         checkIdleAtCapacity($alice, $doorbells['alice']);
     } finally {
         foreach (array_reverse($processes) as $process) {

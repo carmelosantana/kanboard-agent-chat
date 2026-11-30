@@ -130,6 +130,19 @@ The contract runs the unchanged inbox, stop, doorbell, claim, and lease-guard ho
 `127.0.0.1:4177`. It checks exit codes and output against the Node contract, including that a superseded long poll
 gets HTTP 409 and the hook exits quietly.
 
+## Inbox recovery and deferred deliveries
+
+Parent slot claims and switches, and changes to the saved orchestrator, publish a `rang` hint for the
+affected agent. The hint carries the agent ID and project room. When a hook arms and its last successful
+inbox read is at least 30 minutes old, the doorbell reads once to recover work after a missed hint and
+refresh session presence on Kanboard.
+
+Kanboard acknowledges the whole batch in a wake read. If the wake filter holds a batch, the doorbell
+keeps its acknowledged deliveries in memory for the next explicit inbox read. Each session retains
+the newest 200 messages and 200 reminders. The doorbell drops the oldest entries on overflow and logs
+the counts. A restart loses those deferred deliveries from the inbox. The original messages remain
+available in room history.
+
 ## Run it again
 
 ```bash
