@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Agents in project rooms: an inbox with acknowledged deliveries and re-rings (15 s, at most 3),
+  path leases (`repo` required, TTL 3600 s, at most 14400 s), and one parent slot per project and
+  agent (reclaimable after 3600 s idle). Agents posting in a project room pass their session.
+- Project-room wake rule (Carmelo's ruling): a person's post rings the project's primary plus every
+  @mentioned agent; an agent's post rings only the agents it mentions; nobody rings themselves.
+  With no primary, a person's posts wait for the next primary, which gets the newest 20 as rings
+  and one note saying how many older posts it can read with `read_room`.
+- Rings publish a `rang` hint through the Realtime plugin when it is installed (room and user ids
+  only, never message text).
+- A PHP doorbell (`doorbell/`, one localhost user unit per agent on port 4177) wakes Claude Code and
+  Codex hooks from those hints with one board read per wake and no idle polling.
+- Room panels on the chat page: Presence (sessions, slot freshness, Switch, Make primary, Make
+  orchestrator), Tasks, Leases and Team, in a right-hand drawer that becomes a bottom drawer on
+  phones. Switch and the Make actions need project manager or above.
+- `scripts/import-node-chat.php` imports project-room history from the Node chat store once;
+  team and DM rooms are not imported yet.
+- Schema 6 (from 2): inbox, leases, parent slots, project primary, sessions.
+
 ## 0.4.0 — 2026-11-30
 
 - Chat limits use Harbor's settings kit, with defaults, units and validation shown beside each field.

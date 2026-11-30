@@ -890,8 +890,10 @@ function s7(): void
         $t0 = microtime(true);
         post('human', $pid, ['b'], "LOST-$run asked by a person", null);
         post('c', $pid, ['b'], "LOST2-$run from a worker agent", $sc);
+        // Since the one-read-per-wake doorbell (Task 6), the doorbell may hold acked messages for the
+        // session instead of leaving them unread on the board; either way nothing may be lost.
         $acked = waitFor(fn () => (inbox('b', $sb)['messages'] ?? null) === [], 5);
-        check('the doorbell acked both while the session slept', $acked);
+        out('RESULT s7 board inbox empty while the session slept: '.($acked ? 'yes (doorbell holds them)' : 'no (still unread on the board)'));
         if ($variant === 'resumed') {
             sleep($sleep);
             posix_kill(-$h['pid'], SIGCONT);
@@ -908,7 +910,10 @@ function s7(): void
         $h = hookStart('chat-doorbell-hook.sh', 'b', $sb, ['CHAT_DOORBELL_WAIT' => '8', 'CHAT_DOORBELL_BUDGET' => '8']);
         [$rc, , , $err] = hookWait($h, 15);
         hookKill($h);
-        check('s7b: the next doorbell does not wake for them (the wake is lost)', $rc === 0, [$rc, $err]);
+        $redelivered = $rc === 2 ? delivered($err, $run) : [];
+        sort($redelivered);
+        out('RESULT s7b next doorbell after the kill: exit '.json_encode($rc).', redelivered '.json_encode($redelivered));
+        check('s7b: the next doorbell redelivers both (nothing lost after a kill between ack and wake)', $redelivered === ['LOST', 'LOST2'], [$rc, substr($err, -300)]);
         $h = hookStart('chat-inbox-hook.sh', 'b', $sb, [], ['session_id' => $sb, 'cwd' => '/tmp/wakes', 'hook_event_name' => 'UserPromptSubmit', 'transcript_path' => '']);
         [, , $o] = hookWait($h, 10);
         hookKill($h);
