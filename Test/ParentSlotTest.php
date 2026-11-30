@@ -148,9 +148,12 @@ class ParentSlotTest extends Base
         $this->assertSame($newest, array_column($delivery['messages'], 'id'));
         $this->assertSame(array_fill(0, 20, true), array_column($delivery['messages'], 'ring'));
         $this->assertSame($newest, array_column($delivery['open'], 'message_id'));
-        $this->assertSame(1, substr_count(implode("\n", array_column($delivery['messages'], 'body')),
-            '5 older posts not shown — read_room project:'.$this->project));
-        $this->assertSame([], $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW)['messages']);
+        $this->assertSame(array_map(static fn (int $i) => "Queued post $i", range(6, 25)),
+            array_column($delivery['messages'], 'body'));
+        $this->assertSame(['5 older posts not shown — read_room project:'.$this->project], $delivery['notice'] ?? []);
+        $next = $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW);
+        $this->assertSame([], $next['messages']);
+        $this->assertArrayNotHasKey('notice', $next);
 
         $inbox = new InboxModel($this->container);
         $history = $inbox->readRoom($this->agent, $this->project);
@@ -162,6 +165,35 @@ class ParentSlotTest extends Base
         $this->assertRangFor([[$this->agent]]);
         $this->assertSame([], $inbox->readInbox($other, [$this->project], ifRing: true)['messages']);
         $this->assertSame('Queued post 6', $inbox->readInbox($other, [$this->project])['messages'][5]['body']);
+    }
+
+    public function testOmissionNoticeSurvivesWhenTheNewestTwentyPostsWereAlreadyAcknowledged(): void
+    {
+        $this->adopt($this->agent);
+        $other = $this->member('other-agent');
+        $this->adopt($other);
+        $this->post($this->human, 'human', 'Oldest post');
+        $recent = [];
+        for ($i = 1; $i <= 20; $i++) {
+            $recent[] = $this->post($this->human, 'human', "@agent Recent post $i");
+        }
+        $inbox = new InboxModel($this->container);
+        $beforeAssignment = $inbox->readInbox($this->agent, [$this->project], ack: true, now: self::NOW);
+        $this->assertSame($recent, array_column(array_filter($beforeAssignment['messages'], static fn (array $m) => $m['ring']), 'id'));
+        $slots = new ParentSlotModel($this->container);
+        $slots->setPrimary($this->project, $this->agent);
+        $slots->claim($this->project, $this->agent, 'agent', self::NOW);
+
+        $this->assertArrayNotHasKey('notice', $slots->readInbox($this->agent, 'child', ack: true, now: self::NOW));
+        $this->assertArrayNotHasKey('notice', $inbox->readInbox($other, [$this->project], ack: true, now: self::NOW));
+        $notice = ['1 older post not shown — read_room project:'.$this->project];
+        $peek = $slots->readInbox($this->agent, 'agent', ifRing: true, now: self::NOW);
+        $this->assertSame([], $peek['messages']);
+        $this->assertSame($notice, $peek['notice'] ?? []);
+        $delivery = $slots->readInbox($this->agent, 'agent', ack: true, ifRing: true, now: self::NOW);
+        $this->assertSame([], $delivery['messages']);
+        $this->assertSame($notice, $delivery['notice'] ?? []);
+        $this->assertArrayNotHasKey('notice', $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW));
     }
 
     public function testSettingThePrimaryRingsQueuedPostsOnceIncludingAnExistingMention(): void

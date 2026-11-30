@@ -129,7 +129,7 @@ final class InboxModel extends Base
         }
 
         $omitted = max(0, count($queued) - self::PRIMARY_QUEUE_LIMIT);
-        $noticePending = $omitted > 0;
+        $last = array_key_last($queued);
         $rings = new RingModel($this->container);
         $insert = $this->prepareDeliveryInsert();
         $pdo = $this->db->getConnection();
@@ -143,6 +143,10 @@ final class InboxModel extends Base
             $metadata = $message['metadata'];
             $id = (int) $message['id'];
             unset($metadata->{self::AWAITING_PRIMARY});
+            if ($offset === $last && $omitted > 0) {
+                // The notice can be read even when this post has no pending inbox delivery.
+                $metadata->{self::QUEUE_NOTICE} = ['user_id' => $userId, 'omitted' => $omitted];
+            }
             if ($offset < $omitted || (int) $message['sender_id'] === $userId) {
                 // Skip the primary's ordinary copies of omitted posts. Explicit mentions keep their delivery.
                 if ($offset < $omitted) {
@@ -161,11 +165,6 @@ final class InboxModel extends Base
                 $insert->execute([$userId, $id, 1, $state, $next]);
                 $newlyRung = $insert->rowCount() === 1;
             }
-            if ($noticePending && ($newlyRung || $this->db->table('agentchat_inbox')
-                    ->eq('user_id', $userId)->eq('message_id', $id)->eq('ring', 1)->eq('acked', 0)->exists())) {
-                $metadata->{self::QUEUE_NOTICE} = ['user_id' => $userId, 'omitted' => $omitted];
-                $noticePending = false;
-            }
             $this->saveQueueMetadata($id, $metadata);
             $rang = $newlyRung || $rang;
         }
@@ -183,11 +182,13 @@ final class InboxModel extends Base
             VALUES (?, ?, ?, ?, ?) $conflict");
     }
 
-    private function saveQueueMetadata(int $messageId, object $metadata): void
+    private function saveQueueMetadata(int $messageId, object $metadata, ?string $previous = null): bool
     {
         $json = (array) $metadata === [] ? null : MessageModel::encodeMetadata((array) $metadata);
-        $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?')
-            ->execute([$json, $messageId]);
+        $match = $previous === null ? '' : ' AND metadata = ?';
+        $update = $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?'.$match);
+        $update->execute($previous === null ? [$json, $messageId] : [$json, $messageId, $previous]);
+        return $update->rowCount() === 1;
     }
 
     /**
@@ -195,7 +196,7 @@ final class InboxModel extends Base
      * An empty project list is a session with no assignments. Access is checked again on each read.
      *
      * @param list<int> $projectIds
-     * @return array{messages: array, reminders: array, open: array}
+     * @return array{messages: array, reminders: array, open: array, notice?: list<string>}
      */
     public function readInbox(int $userId, array $projectIds, bool $ack = false, bool $ifRing = false, ?int $now = null): array
     {
@@ -227,8 +228,47 @@ final class InboxModel extends Base
         }
         usort($rows, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
-        $read = fn () => $this->deliver($rows, $userId, $ack, $ifRing, $now ?? time());
-        return $rows !== [] ? $this->atomic($read) : $read();
+        return $this->atomic(function () use ($rows, $userId, $projects, $ack, $ifRing, $now): array {
+            $out = $this->deliver($rows, $userId, $ack, $ifRing, $now ?? time());
+            $notices = $this->readQueueNotices($userId, $projects, $ack);
+            if ($notices !== []) {
+                $out['notice'] = $notices;
+            }
+            return $out;
+        });
+    }
+
+    /** @param list<int> $projects @return list<string> */
+    private function readQueueNotices(int $userId, array $projects, bool $ack): array
+    {
+        $projectParams = implode(', ', array_fill(0, count($projects), '?'));
+        $query = $this->db->getConnection()->prepare(
+            "SELECT m.id, m.metadata, r.project_id FROM agentchat_rooms r
+            JOIN agentchat_messages m ON m.room_id = r.id
+            WHERE r.kind = 'project' AND r.project_id IN ($projectParams)
+                AND m.visibility = 'room' AND m.status = 'done' AND m.metadata LIKE ?
+            ORDER BY m.id"
+        );
+        $query->execute([...$projects, '%"'.self::QUEUE_NOTICE.'":%']);
+        $rows = $query->fetchAll(PDO::FETCH_ASSOC);
+        $query->closeCursor();
+
+        $notices = [];
+        foreach ($rows as $row) {
+            $metadata = json_decode($row['metadata']);
+            $notice = $metadata->{self::QUEUE_NOTICE} ?? null;
+            if (($notice->user_id ?? null) !== $userId) {
+                continue;
+            }
+            unset($metadata->{self::QUEUE_NOTICE});
+            // A competing acknowledging read can remove the same notice first.
+            if ($ack && ! $this->saveQueueMetadata((int) $row['id'], $metadata, $row['metadata'])) {
+                continue;
+            }
+            $label = $notice->omitted === 1 ? 'post' : 'posts';
+            $notices[] = "{$notice->omitted} older $label not shown — read_room project:{$row['project_id']}";
+        }
+        return $notices;
     }
 
     /** The latest completed room messages before an optional id, oldest first. */
@@ -285,23 +325,13 @@ final class InboxModel extends Base
                     'room' => 'project:'.$row['project_id'],
                     'from' => self::senderName($row),
                     'to' => self::mentions($row['body_text']),
-                    'body' => $this->inboxBody($row, $userId),
+                    'body' => $row['body_text'],
                     'created_at' => (int) $row['created_at'],
                     'ring' => (bool) $row['ring'],
                 ] + self::replyHint($row);
             }
         }
         return $out;
-    }
-
-    private function inboxBody(array $row, int $userId): string
-    {
-        // The hook renders the inbox body. The stored text and room history stay intact.
-        $notice = json_decode($row['metadata'] ?? '{}', true)[self::QUEUE_NOTICE] ?? null;
-        if (($notice['user_id'] ?? null) !== $userId) {
-            return $row['body_text'];
-        }
-        return $row['body_text']."\n\n[{$notice['omitted']} older posts not shown — read_room project:{$row['project_id']}]";
     }
 
     private function take(\PDOStatement $mark, int $userId, int $messageId, bool $ack): bool
