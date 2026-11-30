@@ -1,5 +1,6 @@
 <?php // Searches from the chat page land on the task list. ?>
 <?= $this->projectHeader->render($project, 'TaskListController', 'show') ?>
+<?= $this->render('AgentChat:panels/panel', ['host' => $host, 'project' => $project]) ?>
 
 <div class="agentchat-room">
     <div class="agentchat-room__main">
