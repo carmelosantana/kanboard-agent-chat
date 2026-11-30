@@ -86,7 +86,7 @@ class SettingsContractTest extends Base
     {
         $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'limits', 'AgentChat'));
         $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
-        $this->assertSame([], $this->modules('RoomController', 'show', 'AgentChat'));
+        $this->assertSame(['chat'], $this->modules('RoomController', 'show', 'AgentChat'), 'the chat page asks for the chat module, not settings');
         $this->assertSame([], $this->modules('DashboardController', 'show'));
         $this->assertSame([], $this->modules('ChatSettingsController', 'limits', 'AnotherPlugin'));
     }

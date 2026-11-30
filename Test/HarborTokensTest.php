@@ -2,6 +2,10 @@
 require_once 'tests/units/Base.php';
 
 use KanboardTests\units\Base;
+use Kanboard\Core\Http\Request;
+use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\AgentChat\Model\ProjectSettings;
+use Kanboard\Plugin\AgentChat\Plugin;
 
 class HarborTokensTest extends Base
 {
@@ -26,6 +30,56 @@ class HarborTokensTest extends Base
         $kitVar = '~var\(\s*--(?:'.implode('|', self::KIT_TOKENS).')\s*,[^()]*(?:\([^()]*\)[^()]*)*\)~';
         $outsideKitVars = preg_replace($kitVar, 'var()', $css);
         $this->assertDoesNotMatchRegularExpression('~#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(~i', $outsideKitVars);
+    }
+
+    public function testKitModulesRequestChatOnChatPages(): void
+    {
+        $this->container->register(new \Kanboard\ServiceProvider\ApiProvider());
+        (new Plugin($this->container))->initialize();
+        $this->container['configModel']->save([
+            'aiconnector_profiles' => json_encode([['id' => 'p1', 'label' => 'Test', 'provider' => 'anthropic', 'model' => 'claude-sonnet-5-5']]),
+            'aiconnector_default' => 'p1',
+            'aiconnector_key_p1' => 'sk-test-fake-key',
+        ]);
+        $project = (int) $this->container['projectModel']->create(['name' => 'Website']);
+        $member = (int) $this->container['userModel']->create(['username' => 'mia', 'name' => 'Mia']);
+        $viewer = (int) $this->container['userModel']->create(['username' => 'vic', 'name' => 'Vic']);
+        $this->container['projectUserRoleModel']->addUser($project, $member, Role::PROJECT_MEMBER);
+        $this->container['projectUserRoleModel']->addUser($project, $viewer, Role::PROJECT_VIEWER);
+        $task = (int) $this->container['taskCreationModel']->create(['project_id' => $project, 'title' => 'Fix the login page']);
+        $login = function (int $id): void {
+            $this->container['userSession']->initialize($this->container['userModel']->getById($id));
+            $this->container['memoryCache']->flush();
+        };
+
+        $login($member);
+        $this->assertSame(['chat'], $this->modules('RoomController', 'show', 'AgentChat'));
+        $this->assertSame(['chat'], $this->modules('DrawerController', 'show', 'AgentChat', $task));
+        $this->assertSame(['chat'], $this->modules('TaskViewController', 'show', '', $task), 'the drawer button renders here');
+        $this->assertSame([], $this->modules('TaskViewController', 'show', '', 0), 'no task, no button');
+        $this->assertSame([], $this->modules('BoardViewController', 'show'));
+        $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
+        $this->assertSame([], $this->modules('RoomController', 'show', 'AnotherPlugin'));
+
+        $login($viewer);
+        $this->assertSame([], $this->modules('TaskViewController', 'show', '', $task), 'a viewer gets no drawer button');
+
+        $login($member);
+        (new ProjectSettings($this->container, $project))->setBotEnabled(false);
+        $this->container['memoryCache']->flush();
+        $this->assertSame([], $this->modules('TaskViewController', 'show', '', $task), 'the project bot is off');
+    }
+
+    private function modules(string $controller, string $action, string $plugin = '', int $task = 0): array
+    {
+        unset($this->container['request']);
+        $this->container['request'] = new Request(
+            $this->container, ['REQUEST_METHOD' => 'GET'], ['controller' => $controller, 'action' => $action, 'plugin' => $plugin] + ($task > 0 ? ['task_id' => $task] : []), [], [], []
+        );
+        $this->container['router']->dispatch();
+        $requested = [];
+        $this->container['hook']->merge('kit:modules', $requested, [$this->container['router']->getController(), $this->container['router']->getPlugin() ?: null]);
+        return $requested;
     }
 
     public function testTemplatesHaveNoStaticStyle(): void

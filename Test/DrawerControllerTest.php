@@ -134,6 +134,17 @@ class DrawerControllerTest extends Base
         return $this->container['helper']->hook->render('template:task:sidebar:information', ['task' => $task]);
     }
 
+    public function testDrawerMarkupCarriesTheKitChatSlots(): void
+    {
+        $this->loginAs($this->member);
+        $body = $this->call('show', $this->task)['body'];
+
+        $this->assertStringContainsString('data-slot="chat-thread"', $body);
+        $this->assertStringContainsString('data-slot="composer"', $body);
+        $this->assertStringContainsString('class="cp-thread"', $body, 'the cp- classes stay');
+        $this->assertStringContainsString('class="cp-box"', $body);
+    }
+
     public function testThreadIsPerUserAndTask(): void
     {
         $this->container[BotRunner::PROVIDER_OVERRIDE] = new FakeProvider([[FakeProvider::text('Answer on login.')], [FakeProvider::text('Answer on docs.')]]);

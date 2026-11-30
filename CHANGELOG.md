@@ -4,6 +4,7 @@
 
 - Chat limits use Harbor's settings kit, with defaults, units and validation shown beside each field.
 - Chat colours follow the active Harbor preset when Harbor is installed.
+- The task drawer and the chat page use Harbor's chat module: the drawer thread, messages, composer and tool chips carry the kit's `data-slot` attributes beside the `cp-` classes.
 
 ## 0.3.0 — 2026-11-30
 

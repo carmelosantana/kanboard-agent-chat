@@ -52,9 +52,17 @@ final class MessageBubble extends Component
 
         return $this->tag(
             'article',
-            ['id' => 'cp-msg-' . $this->m->id, 'class' => 'cp-msg cp-msg--' . $kind, 'data-id' => $this->m->id, 'data-state' => $this->m->status->value, 'aria-busy' => $this->streaming ? 'true' : null],
+            ['id' => 'cp-msg-' . $this->m->id, 'class' => 'cp-msg cp-msg--' . $kind, 'data-id' => $this->m->id, 'data-state' => $this->m->status->value, 'data-slot' => 'chat-message', 'data-from' => $this->from(), 'aria-busy' => $this->streaming ? 'true' : null],
             new Avatar($this->host, $this->m->participant) . $this->tag('div', ['class' => 'cp-msg__body'], $body),
         );
+    }
+
+    /** The kit's `self` styling is for the viewer's own human messages; everything else is `other`. */
+    private function from(): string
+    {
+        $viewer = $this->host->viewerId();
+
+        return $viewer !== null && $this->m->participant->kind === 'human' && $this->m->participant->id === $viewer ? 'self' : 'other';
     }
 
     private function meta(): string
