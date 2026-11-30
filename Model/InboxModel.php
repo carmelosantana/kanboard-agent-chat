@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\AgentChat\Model;
 
 use Kanboard\Core\Base;
+use Kanboard\Plugin\Agents\Model\AgentTable;
 use PDO;
 use Throwable;
 
@@ -10,12 +11,36 @@ use Throwable;
 final class InboxModel extends Base
 {
     public const AWAITING_PRIMARY = 'agentchat_awaiting_primary';
+    public const QUEUE_NOTICE = 'agentchat_primary_queue_notice';
+    private const PRIMARY_QUEUE_LIMIT = 20;
+
+    /** Read before opening the transaction in case the optional roster table is unavailable. @return list<int> */
+    public function rosterAgentIds(): array
+    {
+        $key = ParticipantResolver::ROSTER_OVERRIDE;
+        $class = $this->container->offsetExists($key) ? (string) $this->container[$key] : AgentTable::class;
+        if (! class_exists($class)) {
+            return [];
+        }
+        try {
+            return array_map('intval', array_column((new $class($this->container))->getAll(), 'agent_user_id'));
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /** @param list<int> $agentIds */
+    public function isEligiblePrimary(int $projectId, ?int $userId, array $agentIds): bool
+    {
+        return in_array($userId, $agentIds, true) && (new AccessPolicy($this->container))->canView($userId, $projectId);
+    }
 
     /**
      * Queue a room post for roster agents even if they have no slot. Human posts ring the
      * primary and mentions. Agent posts ring mentions. Returns the user IDs newly rung.
      *
-     * @param list<int|numeric-string> $agentIds
+     * @param list<int|numeric-string> $agentIds Roster recipient candidates.
+     * @param ?int $primaryUserId The eligible primary, supplied by the caller.
      * @return list<int>
      */
     public function recordPost(int $messageId, array $agentIds, ?int $primaryUserId = null, ?int $now = null): array
@@ -30,15 +55,16 @@ final class InboxModel extends Base
             return [];
         }
 
+        $projectId = (int) $room['project_id'];
+        $agentIds = array_unique(array_map('intval', $agentIds));
         $sender = (int) $message['sender_id'];
         $human = $message['sender_kind'] === 'human';
         $lead = $human || ($sender > 0 && $sender === $primaryUserId);
         $mentions = self::mentions($message['body_text']);
         $policy = new AccessPolicy($this->container);
         $recipients = [];
-        foreach (array_unique($agentIds) as $userId) {
-            $userId = (int) $userId;
-            if ($userId === $sender || ! $policy->canView($userId, (int) $room['project_id'])) {
+        foreach ($agentIds as $userId) {
+            if ($userId === $sender || ! $policy->canView($userId, $projectId)) {
                 continue;
             }
             $user = $this->userModel->getById($userId);
@@ -51,7 +77,7 @@ final class InboxModel extends Base
 
         $rings = new RingModel($this->container);
         $now ??= (int) $message['created_at'];
-        $queueForPrimary = $human && $primaryUserId === null;
+        $queueForPrimary = $human && $agentIds !== [] && $primaryUserId === null;
         return $this->atomic(function () use ($rings, $sender, $roomId, $messageId, $recipients, $lead, $now, $queueForPrimary, $message): array {
             $rings->closeOnPost($sender, $roomId, $messageId);
             if ($queueForPrimary) {
@@ -75,33 +101,54 @@ final class InboxModel extends Base
         });
     }
 
-    /** Called under the project lock while assigning the first primary. */
-    public function deliverQueuedPrimary(int $projectId, int $userId, int $now): bool
+    /** Called under the project lock. @param list<int> $agentIds */
+    public function deliverQueuedPrimary(int $projectId, int $userId, array $agentIds, int $now): bool
     {
+        // An ineligible assignment leaves the flags for the next eligible roster primary.
+        if (! $this->isEligiblePrimary($projectId, $userId, $agentIds)) {
+            return false;
+        }
         $room = (new RoomModel($this->container))->findForProject($projectId);
-        if ($room === null || ! (new AccessPolicy($this->container))->canView($userId, $projectId)) {
+        if ($room === null) {
             return false;
         }
         $roomId = (int) $room['id'];
-        $queued = $this->db->table(MessageModel::TABLE)->columns('id', 'sender_id', 'metadata')
+        $candidates = $this->db->table(MessageModel::TABLE)->columns('id', 'sender_id', 'metadata')
             ->eq('room_id', $roomId)->eq('sender_kind', 'human')->eq('visibility', 'room')->eq('status', 'done')
             ->like('metadata', '%"'.self::AWAITING_PRIMARY.'":true%')->asc('id')->findAll();
+        $queued = [];
+        foreach ($candidates as $message) {
+            $metadata = json_decode($message['metadata']);
+            if (($metadata->{self::AWAITING_PRIMARY} ?? false) === true) {
+                $message['metadata'] = $metadata;
+                $queued[] = $message;
+            }
+        }
+        if ($queued === []) {
+            return false;
+        }
+
+        $omitted = max(0, count($queued) - self::PRIMARY_QUEUE_LIMIT);
+        $noticePending = $omitted > 0;
         $rings = new RingModel($this->container);
         $insert = $this->prepareDeliveryInsert();
-        $promote = $this->db->getConnection()->prepare(
+        $pdo = $this->db->getConnection();
+        $promote = $pdo->prepare(
             'UPDATE agentchat_inbox SET ring = 1, task_state = ?, next_ring_at = ?
             WHERE user_id = ? AND message_id = ? AND ring = 0 AND acked = 0'
         );
+        $skip = $pdo->prepare('UPDATE agentchat_inbox SET acked = 1 WHERE user_id = ? AND message_id = ? AND ring = 0 AND acked = 0');
         $rang = false;
-        foreach ($queued as $message) {
-            $metadata = json_decode($message['metadata']);
-            if (($metadata->{self::AWAITING_PRIMARY} ?? false) !== true) {
-                continue;
-            }
+        foreach ($queued as $offset => $message) {
+            $metadata = $message['metadata'];
             $id = (int) $message['id'];
             unset($metadata->{self::AWAITING_PRIMARY});
-            $this->saveQueueMetadata($id, $metadata);
-            if ((int) $message['sender_id'] === $userId) {
+            if ($offset < $omitted || (int) $message['sender_id'] === $userId) {
+                // Skip the primary's ordinary copies of omitted posts. Explicit mentions keep their delivery.
+                if ($offset < $omitted) {
+                    $skip->execute([$userId, $id]);
+                }
+                $this->saveQueueMetadata($id, $metadata);
                 continue;
             }
 
@@ -109,12 +156,18 @@ final class InboxModel extends Base
             // An unread ordinary delivery can become a ring. An acknowledgment or a
             // mention already delivered the message and keeps its original inbox state.
             $promote->execute([$state, $next, $userId, $id]);
-            if ($promote->rowCount() === 1) {
-                $rang = true;
-                continue;
+            $newlyRung = $promote->rowCount() === 1;
+            if (! $newlyRung) {
+                $insert->execute([$userId, $id, 1, $state, $next]);
+                $newlyRung = $insert->rowCount() === 1;
             }
-            $insert->execute([$userId, $id, 1, $state, $next]);
-            $rang = $insert->rowCount() === 1 || $rang;
+            if ($noticePending && ($newlyRung || $this->db->table('agentchat_inbox')
+                    ->eq('user_id', $userId)->eq('message_id', $id)->eq('ring', 1)->eq('acked', 0)->exists())) {
+                $metadata->{self::QUEUE_NOTICE} = ['user_id' => $userId, 'omitted' => $omitted];
+                $noticePending = false;
+            }
+            $this->saveQueueMetadata($id, $metadata);
+            $rang = $newlyRung || $rang;
         }
         return $rang;
     }
@@ -132,7 +185,7 @@ final class InboxModel extends Base
 
     private function saveQueueMetadata(int $messageId, object $metadata): void
     {
-        $json = (array) $metadata === [] ? null : json_encode($metadata, JSON_THROW_ON_ERROR);
+        $json = (array) $metadata === [] ? null : MessageModel::encodeMetadata((array) $metadata);
         $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?')
             ->execute([$json, $messageId]);
     }
@@ -232,13 +285,23 @@ final class InboxModel extends Base
                     'room' => 'project:'.$row['project_id'],
                     'from' => self::senderName($row),
                     'to' => self::mentions($row['body_text']),
-                    'body' => $row['body_text'],
+                    'body' => $this->inboxBody($row, $userId),
                     'created_at' => (int) $row['created_at'],
                     'ring' => (bool) $row['ring'],
                 ] + self::replyHint($row);
             }
         }
         return $out;
+    }
+
+    private function inboxBody(array $row, int $userId): string
+    {
+        // The hook renders the inbox body. The stored text and room history stay intact.
+        $notice = json_decode($row['metadata'] ?? '{}', true)[self::QUEUE_NOTICE] ?? null;
+        if (($notice['user_id'] ?? null) !== $userId) {
+            return $row['body_text'];
+        }
+        return $row['body_text']."\n\n[{$notice['omitted']} older posts not shown — read_room project:{$row['project_id']}]";
     }
 
     private function take(\PDOStatement $mark, int $userId, int $messageId, bool $ack): bool

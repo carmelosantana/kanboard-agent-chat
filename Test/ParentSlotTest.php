@@ -54,6 +54,7 @@ class ParentSlotTest extends Base
 
     public function testQueuedDeliveryFollowsTheClaimAndCanOnlyBeAcknowledgedByTheParent(): void
     {
+        $this->adopt($this->agent);
         $slots = new ParentSlotModel($this->container);
         $this->listenForRings();
         $id = $this->post($this->human, 'human', 'Queued before claim');
@@ -70,6 +71,97 @@ class ParentSlotTest extends Base
         $slots->claim($this->project, $this->agent, 'parent', self::NOW + 1);
         $this->assertSame([], $slots->readInbox($this->agent, 'parent', ack: true)['messages']);
         $this->assertRangFor([[$this->agent]]);
+    }
+
+    public function testHumanPostWithoutAgentsDoesNotQueueForTheFirstMemberToClaim(): void
+    {
+        $this->container[ParticipantResolver::ROSTER_OVERRIDE] = '\\No\\Such\\Roster';
+        $id = $this->post($this->human, 'human', 'Ordinary room history');
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $this->agent, 'member');
+
+        $this->assertSame(['messages' => [], 'reminders' => [], 'open' => []], $slots->readInbox($this->agent, 'member'));
+        $this->assertNull((new MessageModel($this->container))->getById($id)['metadata']);
+    }
+
+    public function testNonRosterClaimLeavesTheQueueForTheNextRosterAgent(): void
+    {
+        $this->adopt($this->agent);
+        $slots = new ParentSlotModel($this->container);
+        $first = $this->post($this->human, 'human', 'Before the member claims');
+        $member = $this->member('ordinary-member');
+        $slots->claim($this->project, $member, 'member');
+        $second = $this->post($this->human, 'human', 'After the member claims');
+        $this->assertSame(['messages' => [], 'reminders' => [], 'open' => []], $slots->readInbox($member, 'member'));
+
+        $slots->claim($this->project, $this->agent, 'agent');
+        $this->assertSame($this->agent, $slots->primaryUserId($this->project));
+        $delivery = $slots->readInbox($this->agent, 'agent', ack: true, ifRing: true);
+        $this->assertSame([$first, $second], array_column($delivery['messages'], 'id'));
+        $this->assertSame([$first, $second], array_column($delivery['open'], 'message_id'));
+        $slots->claim($this->project, $this->agent, 'agent');
+        $this->assertSame([], $slots->readInbox($this->agent, 'agent', ack: true)['messages']);
+    }
+
+    public function testPrimaryAssignmentWithoutRoomAccessPreservesQueueForAnEligiblePrimary(): void
+    {
+        $this->adopt($this->agent);
+        $outside = (int) $this->container['userModel']->create(['username' => 'outside']);
+        $this->adopt($outside);
+        $slots = new ParentSlotModel($this->container);
+        $messages = new MessageModel($this->container);
+        $metadata = ['link' => 'https://example.org/café'];
+        $this->listenForRings();
+        $first = $this->post($this->human, 'human', 'Before assignment', ['metadata' => $metadata]);
+        $this->assertSame('{"link":"https://example.org/café","agentchat_awaiting_primary":true}', $messages->getById($first)['metadata']);
+
+        $slots->setPrimary($this->project, $outside);
+        $this->assertRangFor([]);
+        $second = $this->post($this->human, 'human', 'After assignment');
+        $this->assertTrue(json_decode($messages->getById($first)['metadata'], true)[InboxModel::AWAITING_PRIMARY]);
+
+        $slots->setPrimary($this->project, $this->agent);
+        $this->assertRangFor([[$this->agent]]);
+        $delivery = (new InboxModel($this->container))->readInbox($this->agent, [$this->project], ifRing: true);
+        $this->assertSame([$first, $second], array_column($delivery['messages'], 'id'));
+        $this->assertSame([$first, $second], array_column($delivery['open'], 'message_id'));
+        $this->assertSame('{"link":"https://example.org/café"}', $messages->getById($first)['metadata']);
+    }
+
+    public function testClaimRingsOnlyTheNewestTwentyQueuedPostsAndShowsAnOmissionNotice(): void
+    {
+        $this->adopt($this->agent);
+        $other = $this->member('other-agent');
+        $this->adopt($other);
+        $this->listenForRings();
+        $ids = [];
+        for ($i = 1; $i <= 25; $i++) {
+            $ids[] = $this->post($this->human, 'human', "Queued post $i");
+        }
+        $this->assertRangFor([]);
+
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $this->agent, 'agent', self::NOW);
+        $this->assertRangFor([[$this->agent]]);
+        $delivery = $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW);
+        $newest = array_slice($ids, -20);
+        $this->assertSame($newest, array_column($delivery['messages'], 'id'));
+        $this->assertSame(array_fill(0, 20, true), array_column($delivery['messages'], 'ring'));
+        $this->assertSame($newest, array_column($delivery['open'], 'message_id'));
+        $this->assertSame(1, substr_count(implode("\n", array_column($delivery['messages'], 'body')),
+            '5 older posts not shown — read_room project:'.$this->project));
+        $this->assertSame([], $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW)['messages']);
+
+        $inbox = new InboxModel($this->container);
+        $history = $inbox->readRoom($this->agent, $this->project);
+        $this->assertSame($ids, array_column($history, 'id'));
+        $this->assertSame('Queued post 6', $history[5]['body']);
+        $this->assertFalse($this->container['db']->table(MessageModel::TABLE)
+            ->like('metadata', '%"'.InboxModel::AWAITING_PRIMARY.'":true%')->exists());
+        $slots->setPrimary($this->project, $other);
+        $this->assertRangFor([[$this->agent]]);
+        $this->assertSame([], $inbox->readInbox($other, [$this->project], ifRing: true)['messages']);
+        $this->assertSame('Queued post 6', $inbox->readInbox($other, [$this->project])['messages'][5]['body']);
     }
 
     public function testSettingThePrimaryRingsQueuedPostsOnceIncludingAnExistingMention(): void

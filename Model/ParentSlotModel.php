@@ -22,7 +22,9 @@ final class ParentSlotModel extends Base
             throw new InvalidArgumentException("No chat for project $projectId.");
         }
 
-        [$result, $changed] = $this->atomic(function () use ($projectId, $userId, $session, $now): array {
+        $inbox = new InboxModel($this->container);
+        $agents = $inbox->rosterAgentIds();
+        [$result, $changed] = $this->atomic(function () use ($projectId, $userId, $session, $now, $inbox, $agents): array {
             $this->lockProject($projectId);
             $now ??= time();
             $slot = $this->slot($projectId, $userId);
@@ -45,15 +47,18 @@ final class ParentSlotModel extends Base
                 $saved = $this->db->table(self::TABLE)->eq('project_id', $projectId)->eq('user_id', $userId)->update($values);
             }
             $primary = $this->primaryUserId($projectId);
-            $firstPrimary = $primary === null;
-            if ($saved && $firstPrimary) {
+            if ($saved && $primary === null) {
                 $primary = $userId;
                 $saved = $this->db->table(self::PRIMARY_TABLE)->insert(['project_id' => $projectId, 'user_id' => $primary]);
+            } elseif ($saved && $primary !== $userId && in_array($userId, $agents, true)
+                && ! $inbox->isEligiblePrimary($projectId, $primary, $agents)) {
+                $primary = $userId;
+                $saved = $this->db->table(self::PRIMARY_TABLE)->eq('project_id', $projectId)->update(['user_id' => $primary]);
             }
             if (! $saved) {
                 throw new RuntimeException("Could not claim a parent slot in project $projectId.");
             }
-            $rang = $firstPrimary && (new InboxModel($this->container))->deliverQueuedPrimary($projectId, $userId, $now);
+            $rang = $primary === $userId && $inbox->deliverQueuedPrimary($projectId, $userId, $agents, $now);
 
             return [
                 ['project_id' => $projectId, 'primary' => (string) $this->userModel->getById($primary)['username'],
@@ -93,7 +98,9 @@ final class ParentSlotModel extends Base
 
     public function setPrimary(int $projectId, int $userId): void
     {
-        $rang = $this->atomic(function () use ($projectId, $userId): bool {
+        $inbox = new InboxModel($this->container);
+        $agents = $inbox->rosterAgentIds();
+        $rang = $this->atomic(function () use ($projectId, $userId, $inbox, $agents): bool {
             $this->lockProject($projectId);
             $primary = $this->db->table(self::PRIMARY_TABLE);
             $firstPrimary = $this->primaryUserId($projectId) === null;
@@ -103,7 +110,7 @@ final class ParentSlotModel extends Base
             if (! $saved) {
                 throw new RuntimeException("Could not set the primary in project $projectId.");
             }
-            return $firstPrimary && (new InboxModel($this->container))->deliverQueuedPrimary($projectId, $userId, time());
+            return $inbox->deliverQueuedPrimary($projectId, $userId, $agents, time());
         });
         if ($rang) {
             (new RingModel($this->container))->announce($projectId, [$userId]);

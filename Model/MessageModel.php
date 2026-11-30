@@ -10,7 +10,6 @@ use ChatParts\Model\Part\TextPart;
 use InvalidArgumentException;
 use Kanboard\Core\Base;
 use Kanboard\Core\Plugin\SchemaHandler;
-use Kanboard\Plugin\Agents\Model\AgentTable;
 use RuntimeException;
 use Throwable;
 
@@ -128,7 +127,7 @@ class MessageModel extends Base
             throw new InvalidArgumentException('metadata must be an array.');
         }
         // The validated posting session is the only source of reply routing metadata.
-        unset($metadata['sender_session'], $metadata[InboxModel::AWAITING_PRIMARY]);
+        unset($metadata['sender_session'], $metadata[InboxModel::AWAITING_PRIMARY], $metadata[InboxModel::QUEUE_NOTICE]);
         if ($session !== null) {
             $metadata['sender_session'] = $session;
         }
@@ -177,7 +176,8 @@ class MessageModel extends Base
         }
 
         // An unavailable optional roster can trigger PicoDb's transaction rollback on query errors.
-        $agents = $record ? $this->rosterAgentIds() : [];
+        $inbox = new InboxModel($this->container);
+        $agents = $record ? $inbox->rosterAgentIds() : [];
         $pdo = $this->db->getConnection();
         $ownsTransaction = ($record || $session !== null) && ! $pdo->inTransaction();
         if ($ownsTransaction) {
@@ -195,7 +195,10 @@ class MessageModel extends Base
             $rang = [];
             if ($id && $existing === null && $record) {
                 $primary = $slots->primaryUserId($projectId);
-                $rang = (new InboxModel($this->container))->recordPost($id, $agents, $primary);
+                if (! $inbox->isEligiblePrimary($projectId, $primary, $agents)) {
+                    $primary = null;
+                }
+                $rang = $inbox->recordPost($id, $agents, $primary);
             }
             if ($ownsTransaction && $id) {
                 $pdo->commit();
@@ -208,21 +211,6 @@ class MessageModel extends Base
                 $pdo->rollBack();
             }
             throw $error;
-        }
-    }
-
-    /** InboxModel narrows these roster IDs to users who can view this project. */
-    private function rosterAgentIds(): array
-    {
-        $key = ParticipantResolver::ROSTER_OVERRIDE;
-        $class = $this->container->offsetExists($key) ? (string) $this->container[$key] : AgentTable::class;
-        if (! class_exists($class)) {
-            return [];
-        }
-        try {
-            return array_column((new $class($this->container))->getAll(), 'agent_user_id');
-        } catch (Throwable) {
-            return [];
         }
     }
 
@@ -361,7 +349,7 @@ class MessageModel extends Base
             $parts = json_decode((string) $row['parts'], true, 512, JSON_THROW_ON_ERROR);
             $metadata = $row['metadata'] === null || $row['metadata'] === '' ? [] : json_decode((string) $row['metadata'], true, 512, JSON_THROW_ON_ERROR);
             if (is_array($metadata)) {
-                unset($metadata[InboxModel::AWAITING_PRIMARY]);
+                unset($metadata[InboxModel::AWAITING_PRIMARY], $metadata[InboxModel::QUEUE_NOTICE]);
             }
             return Message::fromArray([
                 'id' => (string) $row['id'],
@@ -474,16 +462,16 @@ class MessageModel extends Base
         return $status;
     }
 
-    private function encodeMetadata(mixed $metadata): string
+    public static function encodeMetadata(mixed $metadata): string
     {
         if (! is_array($metadata)) {
             throw new InvalidArgumentException('metadata must be an array.');
         }
-        return $this->json((object) $metadata, 'metadata');
+        return self::json((object) $metadata, 'metadata');
     }
 
     /** JSON for storage; unencodable input (invalid UTF-8, too deep) is the caller's bad argument. */
-    private function json(mixed $value, string $what): string
+    private static function json(mixed $value, string $what): string
     {
         try {
             return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
