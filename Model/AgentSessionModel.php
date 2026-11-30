@@ -48,9 +48,13 @@ final class AgentSessionModel extends Base
             ->in('user_id', $agents)->gte('last_seen', $since)->desc('last_seen')->findAll();
     }
 
-    public function setOrchestrator(int $userId, string $session): void
+    public function setOrchestrator(int $userId, string $session, int $projectId): void
     {
+        $previous = $this->orchestrator($userId);
         $this->savePreference($userId, 'orchestrator_session', $session);
+        if ($previous !== $session) {
+            (new RingModel($this->container))->announce($projectId, [$userId]);
+        }
     }
 
     public function orchestrator(int $userId): ?string

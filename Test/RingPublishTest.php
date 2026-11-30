@@ -9,7 +9,9 @@ use Kanboard\Core\Http\Response;
 use Kanboard\Core\Plugin\SchemaHandler;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\AgentChat\Controller\RoomController;
+use Kanboard\Plugin\AgentChat\Model\AgentSessionModel;
 use Kanboard\Plugin\AgentChat\Model\MessageModel;
+use Kanboard\Plugin\AgentChat\Model\ParentSlotModel;
 use Kanboard\Plugin\AgentChat\Model\RingModel;
 use Kanboard\Plugin\AgentChat\Model\RoomApi;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
@@ -106,6 +108,42 @@ class RingPublishTest extends Base
         $saved = $this->post('@agent hello');
         $this->assertSame([$this->agent], $saved['rang']);
         $this->assertSame('@agent hello', (new MessageModel($this->container))->getById($saved['id'])['body_text']);
+    }
+
+    public function testClaimingAndSwitchingASlotAnnounceForTheAffectedAgent(): void
+    {
+        $this->listen();
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $this->agent, 'first', 100);
+        $blocked = $slots->claim($this->project, $this->agent, 'second', 101);
+        $this->assertSame('slot held', $blocked['error']);
+        $slots->claim($this->project, $this->agent, 'first', 102);
+        $slots->switchTo($this->project, $this->agent, 'second', 103);
+
+        $event = [
+            'room' => 'project:'.$this->project,
+            'user_ids' => [$this->agent],
+            'committed' => true,
+            'keys' => ['room', 'user_ids'],
+        ];
+        $this->assertSame([$event, $event], $this->events);
+    }
+
+    public function testChangingTheOrchestratorAnnouncesForTheAffectedAgent(): void
+    {
+        $this->listen();
+        $sessions = new AgentSessionModel($this->container);
+        $sessions->setOrchestrator($this->agent, 'first', $this->project);
+        $sessions->setOrchestrator($this->agent, 'first', $this->project);
+        $sessions->setOrchestrator($this->agent, 'second', $this->project);
+        $this->assertSame('second', $sessions->orchestrator($this->agent));
+        $event = [
+            'room' => 'project:'.$this->project,
+            'user_ids' => [$this->agent],
+            'committed' => true,
+            'keys' => ['room', 'user_ids'],
+        ];
+        $this->assertSame([$event, $event], $this->events);
     }
 
     public function testAFailingListenerNeverFailsThePost(): void

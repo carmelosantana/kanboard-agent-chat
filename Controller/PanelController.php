@@ -132,7 +132,7 @@ final class PanelController extends BaseController
             match ($action) {
                 'switch' => $slots->switchTo($projectId, $agent, $session, $lastSeen),
                 'primary' => $slots->setPrimary($projectId, $agent),
-                'orchestrator' => $sessions->setOrchestrator($agent, $session),
+                'orchestrator' => $sessions->setOrchestrator($agent, $session, $projectId),
             };
         } catch (InvalidArgumentException $error) {
             $this->response->json(['error' => $error->getMessage()], 400);

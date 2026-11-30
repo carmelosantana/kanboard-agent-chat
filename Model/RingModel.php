@@ -10,8 +10,8 @@ use Throwable;
 final class RingModel extends Base
 {
     /**
-     * Dispatched once per post that rings, after it is committed, with {room: "project:<id>",
-     * user_ids: list<int>} and no message text. The Realtime plugin listens and publishes a
+     * Dispatched after a ringing post or a change that may expose queued work, with
+     * {room: "project:<id>", user_ids: list<int>} and no message text. Realtime publishes a
      * {type:"rang", user_id, room} hint per recipient; with no listener nothing happens.
      */
     public const EVENT_RANG = 'agentchat.rang';
@@ -19,7 +19,7 @@ final class RingModel extends Base
     private const RERING_SECONDS = 15;
     private const MAX_RERINGS = 3;
 
-    /** @param list<int> $userIds newly rung users; a listener failure is logged, never raised */
+    /** @param list<int> $userIds users whose inbox should be read; listener failures are logged */
     public function announce(int $projectId, array $userIds): void
     {
         if ($userIds === []) {

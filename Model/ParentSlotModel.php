@@ -22,7 +22,7 @@ final class ParentSlotModel extends Base
             throw new InvalidArgumentException("No chat for project $projectId.");
         }
 
-        return $this->atomic(function () use ($projectId, $userId, $session, $now): array {
+        [$result, $changed] = $this->atomic(function () use ($projectId, $userId, $session, $now): array {
             $this->lockProject($projectId);
             $now ??= time();
             $slot = $this->slot($projectId, $userId);
@@ -30,11 +30,11 @@ final class ParentSlotModel extends Base
             (new AgentSessionModel($this->container))->observe($userId, $session, $now);
             if ($slot !== null && $slot['session_id'] !== $session
                 && (int) $slot['last_seen'] > $now - self::FRESHNESS_SECONDS) {
-                return ['error' => 'slot held', 'parent' => [
+                return [['error' => 'slot held', 'parent' => [
                     'agent' => $username,
                     'session' => $slot['session_id'],
                     'last_seen' => (int) $slot['last_seen'],
-                ]];
+                ]], false];
             }
 
             $values = ['session_id' => $session, 'last_seen' => $now];
@@ -53,14 +53,22 @@ final class ParentSlotModel extends Base
                 throw new RuntimeException("Could not claim a parent slot in project $projectId.");
             }
 
-            return ['project_id' => $projectId, 'primary' => (string) $this->userModel->getById($primary)['username'],
-                'parent' => ['agent' => $username, 'session' => $session]];
+            return [
+                ['project_id' => $projectId, 'primary' => (string) $this->userModel->getById($primary)['username'],
+                    'parent' => ['agent' => $username, 'session' => $session]],
+                $slot === null || $slot['session_id'] !== $session
+                    || (int) $slot['last_seen'] <= $now - self::FRESHNESS_SECONDS,
+            ];
         });
+        if ($changed) {
+            (new RingModel($this->container))->announce($projectId, [$userId]);
+        }
+        return $result;
     }
 
     public function switchTo(int $projectId, int $userId, string $session, int $lastSeen): void
     {
-        $this->atomic(function () use ($projectId, $userId, $session, $lastSeen): array {
+        $changed = $this->atomic(function () use ($projectId, $userId, $session, $lastSeen): bool {
             $this->lockProject($projectId);
             $slot = $this->slot($projectId, $userId);
             if (($slot['session_id'] ?? null) === $session) {
@@ -74,8 +82,11 @@ final class ParentSlotModel extends Base
             if (! $saved) {
                 throw new RuntimeException("Could not switch a parent slot in project $projectId.");
             }
-            return [];
+            return ($slot['session_id'] ?? null) !== $session;
         });
+        if ($changed) {
+            (new RingModel($this->container))->announce($projectId, [$userId]);
+        }
     }
 
     public function setPrimary(int $projectId, int $userId): void
@@ -178,7 +189,7 @@ final class ParentSlotModel extends Base
         return $id;
     }
 
-    private function atomic(callable $write): array
+    private function atomic(callable $write): mixed
     {
         $pdo = $this->db->getConnection();
         if ($pdo->inTransaction()) {
