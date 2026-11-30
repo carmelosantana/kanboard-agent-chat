@@ -193,6 +193,16 @@ class HarborTokensTest extends Base
         }
     }
 
+    public function testRoomPanelsTakeTheirColoursFromThePalette(): void
+    {
+        $css = $this->css();
+        // Kanboard gives h2/h3 a fixed #333, which vanishes on the dark drawer surface.
+        $this->assertMatchesRegularExpression('~\.agentchat-panels \.cp-drawer__title[^{]*\{[^}]*color:\s*var\(--cp-text,~', $css);
+        $this->assertMatchesRegularExpression('~\.agentchat-panels h3[^{]*\{[^}]*color:\s*var\(--cp-text,~', $css);
+        $this->assertMatchesRegularExpression('~\.agentchat-panels \.cp-drawer\s*\{[^}]*background(-color)?:\s*var\(--cp-surface,~', $css);
+        $this->assertStringNotContainsString('.style.', file_get_contents(__DIR__.'/../Assets/panels.js'), 'panel colours and layout live in agentchat.css');
+    }
+
     private function css(): string
     {
         return preg_replace('~/\*.*?\*/~s', '', file_get_contents(__DIR__.'/../Assets/agentchat.css'));

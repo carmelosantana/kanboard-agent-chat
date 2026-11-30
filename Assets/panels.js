@@ -6,7 +6,6 @@
   const shell = root.querySelector('[data-panel-drawer]');
   const drawer = shell.querySelector('.cp-drawer');
   const close = drawer.querySelector('[data-action="close"]');
-  const header = drawer.querySelector('.cp-drawer__header');
   const tabs = [...drawer.querySelectorAll('[role="tab"]')];
   const panelFor = tab => document.getElementById(tab.getAttribute('aria-controls'));
   const storageKey = root.dataset.agentchatPanels;
@@ -109,23 +108,6 @@
     });
   }
 
-  drawer.style.backgroundColor = 'var(--card, var(--cp-surface))';
-  drawer.style.color = 'var(--card-foreground, var(--cp-text))';
-  drawer.style.borderColor = 'var(--border, var(--cp-border))';
-  header.style.backgroundColor = 'var(--card, var(--cp-panel))';
-  header.style.borderColor = 'var(--border, var(--cp-border))';
-  close.style.color = 'var(--muted-foreground, var(--cp-muted))';
-
-  const phone = matchMedia('(max-width: 768px)');
-  function positionDrawer() {
-    drawer.style.top = phone.matches ? 'auto' : '';
-    drawer.style.width = phone.matches ? '100%' : '';
-    drawer.style.maxHeight = phone.matches ? '70dvh' : '';
-    drawer.style.borderTop = phone.matches ? '1px solid var(--border, var(--cp-border))' : '';
-  }
-
-  phone.addEventListener('change', positionDrawer);
-  positionDrawer();
   select(tabs.find(tab => tab.id === saved?.tab) ?? tabs[0]);
   setOpen(saved?.open === true);
   toggle.hidden = false;

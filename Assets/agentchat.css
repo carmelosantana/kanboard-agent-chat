@@ -81,3 +81,27 @@ html[class*="preset-"] .cp-dark {
   --cp-radius: var(--radius-lg, 16px);
   --cp-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, .12));
 }
+
+/* Room panels (Presence, Tasks, Leases, Team): a right-hand drawer, a bottom drawer on phones.
+   Colours come from the palette above so the drawer follows light and dark. */
+.agentchat-panels { display: flex; justify-content: flex-end; }
+.agentchat-panels__tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.agentchat-panels__panel { overflow-wrap: anywhere; }
+.agentchat-panels .cp-drawer {
+  background-color: var(--cp-surface, Canvas);
+  color: var(--cp-text, CanvasText);
+  border-color: var(--cp-border, currentColor);
+}
+.agentchat-panels .cp-drawer__header { background-color: var(--cp-panel, Canvas); border-color: var(--cp-border, currentColor); }
+.agentchat-panels .cp-drawer__close { color: var(--cp-muted, GrayText); }
+/* Kanboard's h2/h3 carry a fixed dark grey that disappears on the dark drawer. */
+.agentchat-panels .cp-drawer__title,
+.agentchat-panels h3 { color: var(--cp-text, CanvasText); }
+@media (max-width: 768px) {
+  .agentchat-panels .cp-drawer {
+    top: auto;
+    width: 100%;
+    max-height: 70dvh;
+    border-top: 1px solid var(--cp-border, currentColor);
+  }
+}
