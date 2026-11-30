@@ -11,8 +11,8 @@ class HarborTokensTest extends Base
 {
     private const KIT_TOKENS = [
         'muted', 'card', 'foreground', 'muted-foreground', 'border', 'primary', 'ring',
-        'primary-foreground', 'accent', 'highlight', 'input', 'success', 'warning',
-        'destructive', 'radius-lg', 'shadow-md',
+        'primary-foreground', 'highlight', 'input', 'success', 'warning',
+        'destructive-text', 'radius-lg', 'shadow-md',
     ];
 
     public function testOwnCssHexOnlyAsTokenFallbacks(): void
@@ -114,6 +114,11 @@ class HarborTokensTest extends Base
             if ($aliases === []) {
                 continue;
             }
+            $expectedAliases = [
+                '--cp-hover' => 'var(--highlight, '.$defaults['--cp-hover'].')',
+                '--cp-error' => 'var(--destructive-text, '.$defaults['--cp-error'].')',
+            ];
+            $this->assertEquals($expectedAliases, array_intersect_key($aliases, $expectedAliases));
             foreach ($defaults as $property => $fallback) {
                 $this->assertArrayHasKey($property, $aliases);
                 $this->assertMatchesRegularExpression(

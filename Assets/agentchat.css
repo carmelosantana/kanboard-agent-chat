@@ -71,13 +71,13 @@ html[class*="preset-"] .cp-dark {
   --cp-accent: var(--primary, #2271b1);
   --cp-accent-dark: var(--ring, #135e96);
   --cp-on-accent: var(--primary-foreground, #fff);
-  --cp-hover: var(--accent, rgba(0, 0, 0, .05));
+  --cp-hover: var(--highlight, rgba(0, 0, 0, .05));
   --cp-cite-bg: var(--highlight, rgba(34, 113, 177, .12));
   --cp-inline-code: var(--muted, rgba(0, 0, 0, .06));
   --cp-off: var(--input, #dcdcde);
   --cp-success: var(--success, #00a32a);
   --cp-warning: var(--warning, #dba617);
-  --cp-error: var(--destructive, #d63638);
+  --cp-error: var(--destructive-text, #d63638);
   --cp-radius: var(--radius-lg, 16px);
   --cp-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, .12));
 }

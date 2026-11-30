@@ -44,7 +44,8 @@ class Plugin extends Base
         $this->applicationAccessMap->add('ChatSettingsController', ['limits', 'saveLimits'], Role::APP_ADMIN);
         $this->hook->on('kit:modules', function (string $controller, ?string $plugin): array {
             if ($plugin === 'AgentChat' && $controller === 'ChatSettingsController') {
-                return strcasecmp($this->router->getAction(), 'limits') === 0 ? ['settings'] : [];
+                $action = strtolower($this->router->getAction());
+                return in_array($action, ['limits', 'savelimits'], true) ? ['settings'] : [];
             }
             if ($plugin === 'AgentChat' && in_array($controller, ['RoomController', 'DrawerController'], true)) {
                 return ['chat'];

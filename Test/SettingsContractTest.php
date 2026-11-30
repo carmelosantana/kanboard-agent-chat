@@ -85,6 +85,7 @@ class SettingsContractTest extends Base
     public function testKitModulesRequestSettingsOnlyForTheSettingsController(): void
     {
         $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'limits', 'AgentChat'));
+        $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'saveLimits', 'AgentChat'));
         $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
         $this->assertSame(['chat'], $this->modules('RoomController', 'show', 'AgentChat'), 'the chat page asks for the chat module, not settings');
         $this->assertSame([], $this->modules('DashboardController', 'show'));
