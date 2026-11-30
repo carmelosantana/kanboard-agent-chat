@@ -127,7 +127,7 @@ class MessageModel extends Base
             throw new InvalidArgumentException('metadata must be an array.');
         }
         // The validated posting session is the only source of reply routing metadata.
-        unset($metadata['sender_session'], $metadata[InboxModel::AWAITING_PRIMARY], $metadata[InboxModel::QUEUE_NOTICE]);
+        unset($metadata['sender_session'], $metadata[InboxModel::AWAITING_PRIMARY]);
         if ($session !== null) {
             $metadata['sender_session'] = $session;
         }
@@ -349,7 +349,7 @@ class MessageModel extends Base
             $parts = json_decode((string) $row['parts'], true, 512, JSON_THROW_ON_ERROR);
             $metadata = $row['metadata'] === null || $row['metadata'] === '' ? [] : json_decode((string) $row['metadata'], true, 512, JSON_THROW_ON_ERROR);
             if (is_array($metadata)) {
-                unset($metadata[InboxModel::AWAITING_PRIMARY], $metadata[InboxModel::QUEUE_NOTICE]);
+                unset($metadata[InboxModel::AWAITING_PRIMARY]);
             }
             return Message::fromArray([
                 'id' => (string) $row['id'],

@@ -15,6 +15,14 @@ use Kanboard\Plugin\AgentChat\Model\RoomModel;
 use Kanboard\Plugin\Agents\Model\AgentTable;
 use KanboardTests\units\Base;
 
+final class ParentSlotInboxStatement extends PDOStatement
+{
+    protected function __construct(ArrayObject $queries)
+    {
+        $queries[] = $this->queryString;
+    }
+}
+
 class ParentSlotTest extends Base
 {
     private const NOW = 1000;
@@ -194,6 +202,22 @@ class ParentSlotTest extends Base
         $this->assertSame([], $delivery['messages']);
         $this->assertSame($notice, $delivery['notice'] ?? []);
         $this->assertArrayNotHasKey('notice', $slots->readInbox($this->agent, 'agent', ack: true, now: self::NOW));
+    }
+
+    public function testNoticeLookupUsesTheProjectPrimaryKey(): void
+    {
+        $inbox = new InboxModel($this->container);
+        $queries = new ArrayObject();
+        $pdo = $this->container['db']->getConnection();
+        $pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [ParentSlotInboxStatement::class, [$queries]]);
+        try {
+            $inbox->readInbox($this->agent, [$this->project], ifRing: true);
+        } finally {
+            $pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PDOStatement::class]);
+        }
+        $sql = implode("\n", $queries->getArrayCopy());
+        $this->assertStringNotContainsString('m.metadata LIKE', $sql);
+        $this->assertMatchesRegularExpression('/FROM agentchat_project_primary\s+WHERE project_id = \? AND user_id = \?/', $sql);
     }
 
     public function testSettingThePrimaryRingsQueuedPostsOnceIncludingAnExistingMention(): void

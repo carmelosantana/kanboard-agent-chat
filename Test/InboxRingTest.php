@@ -3,6 +3,7 @@ require_once 'tests/units/Base.php';
 
 use ChatParts\Model\Participant;
 use ChatParts\Model\Part\TextPart;
+use Kanboard\Core\Plugin\SchemaHandler;
 use Kanboard\Core\Security\Role;
 use Kanboard\Model\UserModel;
 use Kanboard\Plugin\AgentChat\Model\InboxModel;
@@ -26,12 +27,7 @@ class InboxRingTest extends Base
     {
         parent::setUp();
         require_once __DIR__.'/../vendor-chatparts/autoload.php';
-        $driver = ['sqlite' => 'Sqlite', 'mysql' => 'Mysql', 'postgres' => 'Postgres'][DB_DRIVER];
-        require_once __DIR__."/../Schema/$driver.php";
-        $pdo = $this->container['db']->getConnection();
-        \Kanboard\Plugin\AgentChat\Schema\version_1($pdo);
-        \Kanboard\Plugin\AgentChat\Schema\version_2($pdo);
-        \Kanboard\Plugin\AgentChat\Schema\version_3($pdo);
+        (new SchemaHandler($this->container))->loadSchema('AgentChat');
 
         $this->inbox = new InboxModel($this->container);
         $this->project = (int) $this->container['projectModel']->create(['name' => 'Chat']);

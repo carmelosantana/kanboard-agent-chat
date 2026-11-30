@@ -11,7 +11,6 @@ use Throwable;
 final class InboxModel extends Base
 {
     public const AWAITING_PRIMARY = 'agentchat_awaiting_primary';
-    public const QUEUE_NOTICE = 'agentchat_primary_queue_notice';
     private const PRIMARY_QUEUE_LIMIT = 20;
 
     /** Read before opening the transaction in case the optional roster table is unavailable. @return list<int> */
@@ -129,24 +128,23 @@ final class InboxModel extends Base
         }
 
         $omitted = max(0, count($queued) - self::PRIMARY_QUEUE_LIMIT);
-        $last = array_key_last($queued);
+        $pdo = $this->db->getConnection();
+        if ($omitted > 0) {
+            $pdo->prepare('UPDATE '.ParentSlotModel::PRIMARY_TABLE.' SET omitted_notice = omitted_notice + ?
+                WHERE project_id = ? AND user_id = ?')->execute([$omitted, $projectId, $userId]);
+        }
         $rings = new RingModel($this->container);
         $insert = $this->prepareDeliveryInsert();
-        $pdo = $this->db->getConnection();
         $promote = $pdo->prepare(
             'UPDATE agentchat_inbox SET ring = 1, task_state = ?, next_ring_at = ?
             WHERE user_id = ? AND message_id = ? AND ring = 0 AND acked = 0'
         );
         $skip = $pdo->prepare('UPDATE agentchat_inbox SET acked = 1 WHERE user_id = ? AND message_id = ? AND ring = 0 AND acked = 0');
-        $rang = false;
+        $rang = $omitted > 0;
         foreach ($queued as $offset => $message) {
             $metadata = $message['metadata'];
             $id = (int) $message['id'];
             unset($metadata->{self::AWAITING_PRIMARY});
-            if ($offset === $last && $omitted > 0) {
-                // The notice can be read even when this post has no pending inbox delivery.
-                $metadata->{self::QUEUE_NOTICE} = ['user_id' => $userId, 'omitted' => $omitted];
-            }
             if ($offset < $omitted || (int) $message['sender_id'] === $userId) {
                 // Skip the primary's ordinary copies of omitted posts. Explicit mentions keep their delivery.
                 if ($offset < $omitted) {
@@ -182,13 +180,11 @@ final class InboxModel extends Base
             VALUES (?, ?, ?, ?, ?) $conflict");
     }
 
-    private function saveQueueMetadata(int $messageId, object $metadata, ?string $previous = null): bool
+    private function saveQueueMetadata(int $messageId, object $metadata): void
     {
         $json = (array) $metadata === [] ? null : MessageModel::encodeMetadata((array) $metadata);
-        $match = $previous === null ? '' : ' AND metadata = ?';
-        $update = $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?'.$match);
-        $update->execute($previous === null ? [$json, $messageId] : [$json, $messageId, $previous]);
-        return $update->rowCount() === 1;
+        $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?')
+            ->execute([$json, $messageId]);
     }
 
     /**
@@ -229,8 +225,9 @@ final class InboxModel extends Base
         usort($rows, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
         return $this->atomic(function () use ($rows, $userId, $projects, $ack, $ifRing, $now): array {
-            $out = $this->deliver($rows, $userId, $ack, $ifRing, $now ?? time());
+            // Primary assignment writes the notice before touching the inbox rows.
             $notices = $this->readQueueNotices($userId, $projects, $ack);
+            $out = $this->deliver($rows, $userId, $ack, $ifRing, $now ?? time());
             if ($notices !== []) {
                 $out['notice'] = $notices;
             }
@@ -241,32 +238,32 @@ final class InboxModel extends Base
     /** @param list<int> $projects @return list<string> */
     private function readQueueNotices(int $userId, array $projects, bool $ack): array
     {
-        $projectParams = implode(', ', array_fill(0, count($projects), '?'));
-        $query = $this->db->getConnection()->prepare(
-            "SELECT m.id, m.metadata, r.project_id FROM agentchat_rooms r
-            JOIN agentchat_messages m ON m.room_id = r.id
-            WHERE r.kind = 'project' AND r.project_id IN ($projectParams)
-                AND m.visibility = 'room' AND m.status = 'done' AND m.metadata LIKE ?
-            ORDER BY m.id"
+        $pdo = $this->db->getConnection();
+        $primary = ParentSlotModel::PRIMARY_TABLE;
+        $query = $pdo->prepare(
+            "SELECT omitted_notice FROM $primary
+            WHERE project_id = ? AND user_id = ? AND omitted_notice > 0"
         );
-        $query->execute([...$projects, '%"'.self::QUEUE_NOTICE.'":%']);
-        $rows = $query->fetchAll(PDO::FETCH_ASSOC);
-        $query->closeCursor();
+        $clear = $ack ? $pdo->prepare(
+            "UPDATE $primary SET omitted_notice = 0 WHERE project_id = ? AND user_id = ? AND omitted_notice = ?"
+        ) : null;
 
         $notices = [];
-        foreach ($rows as $row) {
-            $metadata = json_decode($row['metadata']);
-            $notice = $metadata->{self::QUEUE_NOTICE} ?? null;
-            if (($notice->user_id ?? null) !== $userId) {
+        foreach ($projects as $projectId) {
+            $query->execute([$projectId, $userId]);
+            $omitted = (int) $query->fetchColumn();
+            $query->closeCursor();
+            if ($omitted === 0) {
                 continue;
             }
-            unset($metadata->{self::QUEUE_NOTICE});
-            // A competing acknowledging read can remove the same notice first.
-            if ($ack && ! $this->saveQueueMetadata((int) $row['id'], $metadata, $row['metadata'])) {
-                continue;
+            if ($clear !== null) {
+                $clear->execute([$projectId, $userId, $omitted]);
+                if ($clear->rowCount() !== 1) {
+                    continue;
+                }
             }
-            $label = $notice->omitted === 1 ? 'post' : 'posts';
-            $notices[] = "{$notice->omitted} older $label not shown — read_room project:{$row['project_id']}";
+            $label = $omitted === 1 ? 'post' : 'posts';
+            $notices[] = "$omitted older $label not shown — read_room project:$projectId";
         }
         return $notices;
     }

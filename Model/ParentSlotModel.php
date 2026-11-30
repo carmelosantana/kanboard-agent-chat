@@ -13,7 +13,7 @@ final class ParentSlotModel extends Base
 {
     public const FRESHNESS_SECONDS = 3600;
     private const TABLE = 'agentchat_parent_slots';
-    private const PRIMARY_TABLE = 'agentchat_project_primary';
+    public const PRIMARY_TABLE = 'agentchat_project_primary';
 
     public function claim(int $projectId, int $userId, string|array $session, ?int $now = null): array
     {
@@ -53,7 +53,8 @@ final class ParentSlotModel extends Base
             } elseif ($saved && $primary !== $userId && in_array($userId, $agents, true)
                 && ! $inbox->isEligiblePrimary($projectId, $primary, $agents)) {
                 $primary = $userId;
-                $saved = $this->db->table(self::PRIMARY_TABLE)->eq('project_id', $projectId)->update(['user_id' => $primary]);
+                $saved = $this->db->table(self::PRIMARY_TABLE)->eq('project_id', $projectId)
+                    ->update(['user_id' => $primary, 'omitted_notice' => 0]);
             }
             if (! $saved) {
                 throw new RuntimeException("Could not claim a parent slot in project $projectId.");
@@ -103,10 +104,11 @@ final class ParentSlotModel extends Base
         $rang = $this->atomic(function () use ($projectId, $userId, $inbox, $agents): bool {
             $this->lockProject($projectId);
             $primary = $this->db->table(self::PRIMARY_TABLE);
-            $firstPrimary = $this->primaryUserId($projectId) === null;
-            $saved = $firstPrimary
-                ? $primary->insert(['project_id' => $projectId, 'user_id' => $userId])
-                : $primary->eq('project_id', $projectId)->update(['user_id' => $userId]);
+            $previous = $this->primaryUserId($projectId);
+            $values = ['user_id' => $userId, 'omitted_notice' => 0];
+            $saved = $previous === null
+                ? $primary->insert($values + ['project_id' => $projectId])
+                : $previous === $userId || $primary->eq('project_id', $projectId)->update($values);
             if (! $saved) {
                 throw new RuntimeException("Could not set the primary in project $projectId.");
             }
@@ -139,6 +141,7 @@ final class ParentSlotModel extends Base
         $this->touch($userId, $session, $now, $projectId);
     }
 
+    /** The read_inbox notice list repeats on peeks. Callers should print it on acknowledging reads. */
     public function readInbox(int $userId, string|array $session, bool $ack = false, bool $ifRing = false, ?int $now = null): array
     {
         $session = $session === '' ? '' : self::sessionId($session);
