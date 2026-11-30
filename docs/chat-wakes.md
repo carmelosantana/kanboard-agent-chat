@@ -116,6 +116,20 @@ Codex has no idle wake: its hooks run at turn boundaries (decision 6641). So its
 `UserPromptSubmit` inbox hook. Scenario 1's Codex numbers are the doorbell path for a Codex identity and
 Codex-shaped hook stdin.
 
+## Hook contract
+
+Run these commands in order with the same `SCENARIO_WORK` and `SCENARIO_PORT` settings. Run the last command even if the contract fails.
+
+```bash
+php doorbell/tests/scenarios.php up
+php doorbell/tests/hooks_contract.php
+php doorbell/tests/scenarios.php down
+```
+
+The contract runs the unchanged inbox, stop, doorbell, claim, and lease-guard hooks against the PHP doorbell on
+`127.0.0.1:4177`. It checks exit codes and output against the Node contract, including that a superseded long poll
+gets HTTP 409 and the hook exits quietly.
+
 ## Run it again
 
 ```bash

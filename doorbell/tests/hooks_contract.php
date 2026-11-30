@@ -6,6 +6,7 @@ declare(strict_types=1);
  * Start the disposable local stack with php doorbell/tests/scenarios.php up first.
  * Use the same SCENARIO_WORK and SCENARIO_PORT here. This test starts its own
  * PHP doorbell on 127.0.0.1:4177 and uses the stack's fixture credentials.
+ * After the test, stop the stack with php doorbell/tests/scenarios.php down.
  */
 putenv('SCENARIO_LIB=1');
 require __DIR__.'/scenarios.php';
