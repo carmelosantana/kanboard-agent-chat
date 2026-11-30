@@ -98,6 +98,17 @@ class InboxRingTest extends Base
         $this->assertSame([$plain], array_column($this->inbox->readRoom($this->agentB, $this->project, before: $ring), 'id'));
     }
 
+    public function testUnmentionedHumanPostRingsThePrimaryAndOpensATask(): void
+    {
+        $id = $this->message($this->human, 'human', $this->project, 'Please review');
+        $this->assertSame([$this->agentA], $this->record($id, $this->agentA));
+        $this->assertSame([], $this->read(ifRing: true)['messages']);
+        $delivery = $this->inbox->readInbox($this->agentA, [$this->project], ifRing: true, now: self::NOW);
+        $this->assertSame([$id], array_column($delivery['messages'], 'id'));
+        $this->assertSame([$id], array_column($delivery['open'], 'message_id'));
+        $this->assertSame([self::NOW + 15], array_column($delivery['open'], 'next_ring_at'));
+    }
+
     public function testStringRecipientIdsStillExcludeTheSender(): void
     {
         $id = $this->message($this->agentA, 'agent', $this->project, '@agent-a @agent-b hello');

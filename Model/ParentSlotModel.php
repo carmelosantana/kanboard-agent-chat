@@ -45,18 +45,20 @@ final class ParentSlotModel extends Base
                 $saved = $this->db->table(self::TABLE)->eq('project_id', $projectId)->eq('user_id', $userId)->update($values);
             }
             $primary = $this->primaryUserId($projectId);
-            if ($saved && $primary === null) {
+            $firstPrimary = $primary === null;
+            if ($saved && $firstPrimary) {
                 $primary = $userId;
                 $saved = $this->db->table(self::PRIMARY_TABLE)->insert(['project_id' => $projectId, 'user_id' => $primary]);
             }
             if (! $saved) {
                 throw new RuntimeException("Could not claim a parent slot in project $projectId.");
             }
+            $rang = $firstPrimary && (new InboxModel($this->container))->deliverQueuedPrimary($projectId, $userId, $now);
 
             return [
                 ['project_id' => $projectId, 'primary' => (string) $this->userModel->getById($primary)['username'],
                     'parent' => ['agent' => $username, 'session' => $session]],
-                $slot === null || $slot['session_id'] !== $session
+                $rang || $slot === null || $slot['session_id'] !== $session
                     || (int) $slot['last_seen'] <= $now - self::FRESHNESS_SECONDS,
             ];
         });
@@ -91,17 +93,21 @@ final class ParentSlotModel extends Base
 
     public function setPrimary(int $projectId, int $userId): void
     {
-        $this->atomic(function () use ($projectId, $userId): array {
+        $rang = $this->atomic(function () use ($projectId, $userId): bool {
             $this->lockProject($projectId);
             $primary = $this->db->table(self::PRIMARY_TABLE);
-            $saved = $this->primaryUserId($projectId) === null
+            $firstPrimary = $this->primaryUserId($projectId) === null;
+            $saved = $firstPrimary
                 ? $primary->insert(['project_id' => $projectId, 'user_id' => $userId])
                 : $primary->eq('project_id', $projectId)->update(['user_id' => $userId]);
             if (! $saved) {
                 throw new RuntimeException("Could not set the primary in project $projectId.");
             }
-            return [];
+            return $firstPrimary && (new InboxModel($this->container))->deliverQueuedPrimary($projectId, $userId, time());
         });
+        if ($rang) {
+            (new RingModel($this->container))->announce($projectId, [$userId]);
+        }
     }
 
     public function primaryUserId(int $projectId): ?int
@@ -153,7 +159,8 @@ final class ParentSlotModel extends Base
         return $row ?: null;
     }
 
-    private function lockProject(int $projectId): void
+    /** Serialize project posts with primary and parent slot changes inside the caller's transaction. */
+    public function lockProject(int $projectId): void
     {
         $pdo = $this->db->getConnection();
         $sql = match ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) {

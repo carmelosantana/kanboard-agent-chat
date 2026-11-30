@@ -10,6 +10,7 @@ use Kanboard\Plugin\AgentChat\Model\InboxModel;
 use Kanboard\Plugin\AgentChat\Model\MessageModel;
 use Kanboard\Plugin\AgentChat\Model\ParentSlotModel;
 use Kanboard\Plugin\AgentChat\Model\ParticipantResolver;
+use Kanboard\Plugin\AgentChat\Model\RingModel;
 use Kanboard\Plugin\AgentChat\Model\RoomModel;
 use Kanboard\Plugin\Agents\Model\AgentTable;
 use KanboardTests\units\Base;
@@ -22,6 +23,7 @@ class ParentSlotTest extends Base
     private int $room;
     private int $human;
     private int $agent;
+    private array $rangEvents = [];
 
     protected function setUp(): void
     {
@@ -53,15 +55,80 @@ class ParentSlotTest extends Base
     public function testQueuedDeliveryFollowsTheClaimAndCanOnlyBeAcknowledgedByTheParent(): void
     {
         $slots = new ParentSlotModel($this->container);
+        $this->listenForRings();
         $id = $this->post($this->human, 'human', 'Queued before claim');
-        $inbox = new InboxModel($this->container);
-        $inbox->recordPost($id, [$this->agent]);
+        $this->assertSame([], $this->rangEvents);
         $this->assertSame([], $slots->readInbox($this->agent, 'parent', ack: true)['messages']);
 
-        $slots->claim($this->project, $this->agent, 'parent');
+        $slots->claim($this->project, $this->agent, 'parent', self::NOW);
+        $this->assertRangFor([[$this->agent]]);
         $this->assertSame([], $slots->readInbox($this->agent, 'child', ack: true)['messages']);
-        $this->assertSame([$id], array_column($slots->readInbox($this->agent, 'parent', ack: true)['messages'], 'id'));
+        $delivery = $slots->readInbox($this->agent, 'parent', ack: true, ifRing: true, now: self::NOW);
+        $this->assertSame([$id], array_column($delivery['messages'], 'id'));
+        $this->assertSame([$id], array_column($delivery['open'], 'message_id'));
+        $this->assertSame([self::NOW + 15], array_column($delivery['open'], 'next_ring_at'));
+        $slots->claim($this->project, $this->agent, 'parent', self::NOW + 1);
         $this->assertSame([], $slots->readInbox($this->agent, 'parent', ack: true)['messages']);
+        $this->assertRangFor([[$this->agent]]);
+    }
+
+    public function testSettingThePrimaryRingsQueuedPostsOnceIncludingAnExistingMention(): void
+    {
+        $this->adopt($this->agent);
+        $other = $this->member('other-agent');
+        $this->adopt($other);
+        $slots = new ParentSlotModel($this->container);
+        $inbox = new InboxModel($this->container);
+        $this->listenForRings();
+
+        $mentioned = $this->post($this->human, 'human', '@agent first');
+        $plain = $this->post($this->human, 'human', 'second');
+        $this->assertRangFor([[$this->agent]]);
+        $slots->setPrimary($this->project, $this->agent);
+        $this->assertRangFor([[$this->agent], [$this->agent]]);
+
+        $slots->setPrimary($this->project, $this->agent);
+        $slots->setPrimary($this->project, $other);
+        $this->assertRangFor([[$this->agent], [$this->agent]]);
+        $this->assertSame([], $inbox->readInbox($other, [$this->project], ifRing: true)['messages']);
+
+        $delivery = $inbox->readInbox($this->agent, [$this->project], ack: true, ifRing: true);
+        $this->assertSame([$mentioned, $plain], array_column($delivery['messages'], 'id'));
+        $this->assertSame([true, true], array_column($delivery['messages'], 'ring'));
+        $this->assertSame([$mentioned, $plain], array_column($delivery['open'], 'message_id'));
+        $this->assertSame([], $inbox->readInbox($this->agent, [$this->project], ack: true)['messages']);
+    }
+
+    public function testProjectPostsAnnounceOnlyTheirRungRecipients(): void
+    {
+        $this->adopt($this->agent);
+        $other = $this->member('other-agent');
+        $this->adopt($other);
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $this->agent, 'parent');
+        $slots->claim($this->project, $other, 'other');
+        $this->listenForRings();
+
+        $plain = $this->post($this->human, 'human', 'Please reply');
+        $this->assertRangFor([[$this->agent]]);
+        $both = $this->post($this->human, 'human', '@other-agent too');
+        $this->assertRangFor([[$this->agent], [$this->agent, $other]]);
+        $same = $this->post($this->human, 'human', '@agent again');
+        $this->assertRangFor([[$this->agent], [$this->agent, $other], [$this->agent]]);
+
+        $delivery = $slots->readInbox($this->agent, 'parent', ack: true, ifRing: true);
+        $this->assertSame([$plain, $both, $same], array_column($delivery['messages'], 'id'));
+        $this->assertSame([$plain, $both, $same], array_column($delivery['open'], 'message_id'));
+        $delivery = $slots->readInbox($other, 'other', ack: true, ifRing: true);
+        $this->assertSame([$both], array_column(array_filter($delivery['messages'], fn ($m) => $m['ring']), 'id'));
+        $this->assertSame([$both], array_column($delivery['open'], 'message_id'));
+
+        $this->rangEvents = [];
+        $this->post($other, 'agent', 'An update', ['sender_session' => 'other']);
+        $this->post($this->agent, 'agent', '@agent self mention', ['sender_session' => 'parent']);
+        $this->assertRangFor([]);
+        $this->post($this->agent, 'agent', '@agent @other-agent reply', ['sender_session' => 'parent']);
+        $this->assertRangFor([[$other]]);
     }
 
     public function testFreshnessRunsFromTheHoldersLastActivity(): void
@@ -170,6 +237,32 @@ class ParentSlotTest extends Base
         $this->post($this->agent, 'agent', '@recipient', ['sender_session' => 'primary']);
         $delivery = $slots->readInbox($recipient, 'recipient');
         $this->assertSame(['messages' => [], 'reminders' => [], 'open' => []], $delivery);
+    }
+
+    private function adopt(int $userId): void
+    {
+        if (! class_exists(AgentTable::class)) {
+            $this->markTestSkipped('Agents is not installed');
+        }
+        AgentsRosterFixture::create($this->container['db']->getConnection());
+        (new AgentTable($this->container))->adopt($this->human, $userId, 'codex');
+    }
+
+    private function listenForRings(): void
+    {
+        $this->container['dispatcher']->addListener(RingModel::EVENT_RANG, function ($event) {
+            $this->assertFalse($this->container['db']->getConnection()->inTransaction());
+            $payload = $event->getAll();
+            sort($payload['user_ids']);
+            $this->rangEvents[] = $payload;
+        });
+    }
+
+    private function assertRangFor(array $recipientLists): void
+    {
+        $this->assertSame(array_map(fn (array $ids) => [
+            'room' => 'project:'.$this->project, 'user_ids' => $ids,
+        ], $recipientLists), $this->rangEvents);
     }
 
     private function member(string $username): int

@@ -128,7 +128,7 @@ class MessageModel extends Base
             throw new InvalidArgumentException('metadata must be an array.');
         }
         // The validated posting session is the only source of reply routing metadata.
-        unset($metadata['sender_session']);
+        unset($metadata['sender_session'], $metadata[InboxModel::AWAITING_PRIMARY]);
         if ($session !== null) {
             $metadata['sender_session'] = $session;
         }
@@ -187,12 +187,14 @@ class MessageModel extends Base
             $slots = new ParentSlotModel($this->container);
             if ($session !== null) {
                 $slots->assertCanPost($projectId, $values['sender_id'], $session, $values['created_at']);
+            } elseif ($record) {
+                $slots->lockProject($projectId);
             }
             $existing = $session === null ? null : $replay();
             $id = $existing ?? (int) $this->db->table(self::TABLE)->persist($values);
             $rang = [];
             if ($id && $existing === null && $record) {
-                $primary = $agents === [] ? null : $slots->primaryUserId($projectId);
+                $primary = $slots->primaryUserId($projectId);
                 $rang = (new InboxModel($this->container))->recordPost($id, $agents, $primary);
             }
             if ($ownsTransaction && $id) {
@@ -358,6 +360,9 @@ class MessageModel extends Base
         try {
             $parts = json_decode((string) $row['parts'], true, 512, JSON_THROW_ON_ERROR);
             $metadata = $row['metadata'] === null || $row['metadata'] === '' ? [] : json_decode((string) $row['metadata'], true, 512, JSON_THROW_ON_ERROR);
+            if (is_array($metadata)) {
+                unset($metadata[InboxModel::AWAITING_PRIMARY]);
+            }
             return Message::fromArray([
                 'id' => (string) $row['id'],
                 'room' => (string) $row['room_id'],

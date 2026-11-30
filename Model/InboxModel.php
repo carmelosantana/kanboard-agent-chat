@@ -9,9 +9,11 @@ use Throwable;
 /** Project room deliveries are addressed to users. The caller supplies the session's claimed projects. */
 final class InboxModel extends Base
 {
+    public const AWAITING_PRIMARY = 'agentchat_awaiting_primary';
+
     /**
-     * Queue a persisted room post for the project's agent user IDs, including agents without a slot.
-     * The primary, when set, is also a lead. Returns the user IDs newly rung by this post.
+     * Queue a room post for roster agents even if they have no slot. Human posts ring the
+     * primary and mentions. Agent posts ring mentions. Returns the user IDs newly rung.
      *
      * @param list<int|numeric-string> $agentIds
      * @return list<int>
@@ -29,7 +31,8 @@ final class InboxModel extends Base
         }
 
         $sender = (int) $message['sender_id'];
-        $lead = $message['sender_kind'] === 'human' || ($sender > 0 && $sender === $primaryUserId);
+        $human = $message['sender_kind'] === 'human';
+        $lead = $human || ($sender > 0 && $sender === $primaryUserId);
         $mentions = self::mentions($message['body_text']);
         $policy = new AccessPolicy($this->container);
         $recipients = [];
@@ -42,21 +45,22 @@ final class InboxModel extends Base
             if (empty($user)) {
                 continue;
             }
-            $recipients[$userId] = in_array(strtolower($user['username']), $mentions, true);
+            $recipients[$userId] = ($human && $userId === $primaryUserId)
+                || in_array(strtolower($user['username']), $mentions, true);
         }
 
-        $pdo = $this->db->getConnection();
         $rings = new RingModel($this->container);
         $now ??= (int) $message['created_at'];
-        return $this->atomic(function () use ($pdo, $rings, $sender, $roomId, $messageId, $recipients, $lead, $now): array {
+        $queueForPrimary = $human && $primaryUserId === null;
+        return $this->atomic(function () use ($rings, $sender, $roomId, $messageId, $recipients, $lead, $now, $queueForPrimary, $message): array {
             $rings->closeOnPost($sender, $roomId, $messageId);
-            // MySQL dedupe relies on PicoDb leaving MYSQL_ATTR_FOUND_ROWS off so no-op updates count as zero.
-            $conflict = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
-                ? 'ON DUPLICATE KEY UPDATE acked = acked'
-                : 'ON CONFLICT (user_id, message_id) DO NOTHING';
-            $insert = $pdo->prepare("INSERT INTO agentchat_inbox (user_id, message_id, ring, task_state, next_ring_at)
-                VALUES (?, ?, ?, ?, ?) $conflict");
+            if ($queueForPrimary) {
+                $metadata = json_decode($message['metadata'] ?? '{}') ?? new \stdClass();
+                $metadata->{self::AWAITING_PRIMARY} = true;
+                $this->saveQueueMetadata($messageId, $metadata);
+            }
 
+            $insert = $this->prepareDeliveryInsert();
             $rang = [];
             foreach ($recipients as $userId => $ring) {
                 [$state, $next] = $ring && $lead
@@ -69,6 +73,68 @@ final class InboxModel extends Base
             }
             return $rang;
         });
+    }
+
+    /** Called under the project lock while assigning the first primary. */
+    public function deliverQueuedPrimary(int $projectId, int $userId, int $now): bool
+    {
+        $room = (new RoomModel($this->container))->findForProject($projectId);
+        if ($room === null || ! (new AccessPolicy($this->container))->canView($userId, $projectId)) {
+            return false;
+        }
+        $roomId = (int) $room['id'];
+        $queued = $this->db->table(MessageModel::TABLE)->columns('id', 'sender_id', 'metadata')
+            ->eq('room_id', $roomId)->eq('sender_kind', 'human')->eq('visibility', 'room')->eq('status', 'done')
+            ->like('metadata', '%"'.self::AWAITING_PRIMARY.'":true%')->asc('id')->findAll();
+        $rings = new RingModel($this->container);
+        $insert = $this->prepareDeliveryInsert();
+        $promote = $this->db->getConnection()->prepare(
+            'UPDATE agentchat_inbox SET ring = 1, task_state = ?, next_ring_at = ?
+            WHERE user_id = ? AND message_id = ? AND ring = 0 AND acked = 0'
+        );
+        $rang = false;
+        foreach ($queued as $message) {
+            $metadata = json_decode($message['metadata']);
+            if (($metadata->{self::AWAITING_PRIMARY} ?? false) !== true) {
+                continue;
+            }
+            $id = (int) $message['id'];
+            unset($metadata->{self::AWAITING_PRIMARY});
+            $this->saveQueueMetadata($id, $metadata);
+            if ((int) $message['sender_id'] === $userId) {
+                continue;
+            }
+
+            [$state, $next] = $rings->newTask($userId, $roomId, $id, $now);
+            // An unread ordinary delivery can become a ring. An acknowledgment or a
+            // mention already delivered the message and keeps its original inbox state.
+            $promote->execute([$state, $next, $userId, $id]);
+            if ($promote->rowCount() === 1) {
+                $rang = true;
+                continue;
+            }
+            $insert->execute([$userId, $id, 1, $state, $next]);
+            $rang = $insert->rowCount() === 1 || $rang;
+        }
+        return $rang;
+    }
+
+    private function prepareDeliveryInsert(): \PDOStatement
+    {
+        $pdo = $this->db->getConnection();
+        // MySQL dedupe relies on PicoDb leaving MYSQL_ATTR_FOUND_ROWS off so no-op updates count as zero.
+        $conflict = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
+            ? 'ON DUPLICATE KEY UPDATE acked = acked'
+            : 'ON CONFLICT (user_id, message_id) DO NOTHING';
+        return $pdo->prepare("INSERT INTO agentchat_inbox (user_id, message_id, ring, task_state, next_ring_at)
+            VALUES (?, ?, ?, ?, ?) $conflict");
+    }
+
+    private function saveQueueMetadata(int $messageId, object $metadata): void
+    {
+        $json = (array) $metadata === [] ? null : json_encode($metadata, JSON_THROW_ON_ERROR);
+        $this->db->getConnection()->prepare('UPDATE agentchat_messages SET metadata = ? WHERE id = ?')
+            ->execute([$json, $messageId]);
     }
 
     /**
