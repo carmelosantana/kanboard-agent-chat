@@ -26,6 +26,7 @@ final class Doorbell
     private array $deferred = [];
     private bool $waking = false;
     private ?float $reminderAt = null;
+    private float $reminderRetryAt = 0;
     private WakeGuard $guard;
 
     public function __construct(
@@ -317,6 +318,7 @@ final class Doorbell
             $this->pendingDelivery = false;
             $this->pendingRing = false;
             $this->reminderAt = null;
+            $this->reminderRetryAt = 0;
         }
     }
 
@@ -395,8 +397,14 @@ final class Doorbell
         );
         $next = array_column($inbox['open'], 'next_ring_at');
         // Kanboard's clock can lag ours. If its read found nothing due, wait before retrying.
-        $backoff = $checkedReminder && $inbox['reminders'] === [] ? 1 : 0;
-        $this->reminderAt = $next === [] ? null : self::now() + max($backoff, min($next) - microtime(true));
+        $now = self::now();
+        if ($checkedReminder && $inbox['reminders'] === []) {
+            $this->reminderRetryAt = $now + 1;
+        }
+        $this->reminderAt = $next === [] ? null : max(
+            $this->reminderRetryAt,
+            $now + max(0, min($next) - microtime(true))
+        );
     }
 
     private function hasDelivery(array $inbox): bool

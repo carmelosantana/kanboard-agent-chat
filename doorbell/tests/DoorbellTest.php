@@ -356,10 +356,12 @@ function testDoorbell(): void
         file_put_contents("$dir/alice-inbox", json_encode(['open' => [$open + ['next_ring_at' => time() - 1]]] + EMPTY_INBOX));
         $before = countReads($dir, 'alice');
         event($stream, 'epoch-6', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
-        awaitReads($dir, 'alice', $before, 3, 2);
+        awaitReads($dir, 'alice', $before, 2);
+        answer(request($alice, '/inbox?session=parent', auth('alice')), 200);
+        awaitReads($dir, 'alice', $before, 4, 2);
         stillWaiting($waiter, 'skewed board has no reminder due');
         $times = inboxReadTimes($dir, 'alice');
-        check($times[$before + 2] - $times[$before + 1] >= 1, 'skewed board did not trigger back-to-back reminder reads');
+        check($times[$before + 3] - $times[$before + 1] >= 1, 'an explicit inbox read did not bypass reminder backoff');
         fclose($waiter);
         unlink("$dir/alice-skew");
 
