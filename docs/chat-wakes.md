@@ -88,10 +88,12 @@ session as non-orchestrator whenever a fresh parent exists.
   changed since the last read for the same session.
 - **Only one non-orchestrator session per agent stays armed.** In scenario 5 the second session of each agent got
   409 at once and exited 0, as the hook contract says. So 6 armed sessions means 3 waiters.
-- **One orchestrator per agent across projects.** When an agent's fresh orchestrator holds project 1, a claim of
-  project 2's slot from another session succeeds on the board, but the doorbell keeps the old orchestrator and
-  answers the new session's `/inbox` with 409. That is the Tasks 9–10 TODO in `Doorbell::handle` (sync the
-  orchestrator with Kanboard).
+- **One orchestrator per agent across projects.** The doorbell refreshes the board's selection on startup,
+  stream connection, wake hints and the 30-minute safety read. A changed selection supersedes the old
+  session's armed hook with 409. A project-slot claim applies to that project, so a session with a slot can
+  still get 409 from the inbox when another session is the orchestrator. The doorbell uses its cached
+  selection if a lookup fails. The hook's `POST /orchestrator` makes a local claim when the board has no
+  selection. Changing the board's selection requires the operator panel.
 - **A wake survives a short sleep.** The doorbell's answer sits in the socket buffer, so a stopped hook still wakes
   after SIGCONT. It is lost only if the hook dies, or if the sleep outlasts the hook's curl `--max-time` (wait + 10 s).
   The recovery is then the same as in the bake-off: the person's ask comes back as an open task (and re-rings), and

@@ -16,15 +16,20 @@ final class Kanboard
 
     public function ticket(callable $complete): void
     {
-        $this->post('/realtime/ticket', null, static function (int $status, ?array $result) use ($complete): void {
+        $this->request('POST', '/realtime/ticket', null, static function (int $status, ?array $result) use ($complete): void {
             $ticket = $result['ticket'] ?? null;
             $complete($status === 200 && is_string($ticket) && $ticket !== '' ? $ticket : null);
         });
     }
 
+    public function orchestrator(callable $complete): void
+    {
+        $this->request('GET', '/agentchat/orchestrator', null, $complete);
+    }
+
     public function tool(string $name, array $arguments, callable $complete): void
     {
-        $this->post('/mcp', [
+        $this->request('POST', '/mcp', [
             'jsonrpc' => '2.0',
             'id' => 1,
             'method' => 'tools/call',
@@ -54,24 +59,26 @@ final class Kanboard
         return [200, $data];
     }
 
-    private function post(string $route, ?array $body, callable $complete): void
+    private function request(string $method, string $route, ?array $body, callable $complete): void
     {
         $request = curl_init($this->base.$route);
         curl_setopt_array($request, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR),
             CURLOPT_HTTPHEADER => ["Authorization: $this->authorization", 'Content-Type: application/json', 'Accept: application/json, text/event-stream'],
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => 5,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
         ]);
+        if ($method === 'POST') {
+            curl_setopt($request, CURLOPT_POSTFIELDS, $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR));
+        }
         if (strtolower((string) parse_url($this->base, PHP_URL_SCHEME)) === 'http') {
             curl_setopt($request, CURLOPT_PROXY, '');
         }
         $this->curl->add($request, static function (CurlHandle $handle, int $result) use ($complete): void {
             $response = $result === CURLE_OK ? json_decode((string) curl_multi_getcontent($handle), true) : null;
-            $complete(curl_getinfo($handle, CURLINFO_RESPONSE_CODE), is_array($response) ? $response : null);
+            $status = $result === CURLE_OK ? curl_getinfo($handle, CURLINFO_RESPONSE_CODE) : 0;
+            $complete($status, is_array($response) ? $response : null);
         });
     }
 }

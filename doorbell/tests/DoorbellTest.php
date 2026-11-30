@@ -26,6 +26,15 @@ if (PHP_SAPI === 'cli-server') {
         return;
     }
     header('Content-Type: application/json');
+    if ($path === '/agentchat/orchestrator' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        file_put_contents("$dir/log", json_encode(['orchestrator', $user])."\n", FILE_APPEND);
+        if (is_file("$dir/$user-orchestrator-offline")) {
+            http_response_code(503);
+            return;
+        }
+        echo json_encode(['session' => @file_get_contents("$dir/$user-selected") ?: null]);
+        return;
+    }
     if ($path === '/realtime/ticket') {
         if ($user === 'bob') {
             usleep(1100000);
@@ -174,8 +183,13 @@ function countReads(string $dir, string $user): int
 
 function inboxReadTimes(string $dir, string $user): array
 {
+    return array_column(boardCalls($dir, $user, 'read_inbox'), 3);
+}
+
+function boardCalls(string $dir, string $user, string $name): array
+{
     $calls = array_map(static fn (string $line): array => json_decode($line, true), file("$dir/log"));
-    return array_column(array_filter($calls, static fn (array $call): bool => $call[0] === 'read_inbox' && $call[1] === $user), 3);
+    return array_values(array_filter($calls, static fn (array $call): bool => $call[0] === $name && $call[1] === $user));
 }
 
 function awaitReads(string $dir, string $user, int $before, int $expected, float $timeout = 1): void
@@ -214,6 +228,11 @@ function testDoorbell(): void
         $hub = stream_socket_server('tcp://127.0.0.1:0');
         $hubUrl = stream_socket_get_name($hub, false);
         $processes[] = proc_open([PHP_BINARY, '-S', $board, __FILE__], [2 => ['file', "$dir/board.err", 'w']], $pipes, null, ['TEST_DIR' => $dir]);
+        $deadline = microtime(true) + 1;
+        while (!str_contains(file_get_contents("$dir/board.err"), 'started') && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        check(str_contains(file_get_contents("$dir/board.err"), 'started'), 'fake board started');
         $localPort = explode(':', $port())[1];
         file_put_contents("$dir/clock-offset", '0');
         foreach (['alice' => '127.0.0.1', 'bob' => '127.0.0.2'] as $user => $host) {
@@ -237,6 +256,7 @@ function testDoorbell(): void
         }
 
         $alice = $addresses['alice'];
+        check(count(boardCalls($dir, 'alice', 'orchestrator')) === 1, 'doorbell fetched the board orchestrator at startup');
         $invalidClaim = answer(request($alice, '/orchestrator', auth('alice'), 'parent'), 400);
         check($invalidClaim === ['error' => 'expected a JSON object'], 'scalar claim is rejected before reading session fields');
         check(file_get_contents("$dir/alice.err") === '', 'scalar claim emitted no PHP diagnostics');
@@ -294,10 +314,12 @@ function testDoorbell(): void
         fclose($streams['alice']);
         $stream = sseClient($hub, 'alice', 'epoch-2');
         $before = countReads($dir, 'alice');
+        $beforeSync = count(boardCalls($dir, 'alice', 'orchestrator'));
         event($stream, 'epoch-3', 'reset');
         awaitReads($dir, 'alice', $before, 1);
         usleep(500000);
         check(countReads($dir, 'alice') === $before + 1, 'one authenticated recovery read and no idle polling');
+        check(count(boardCalls($dir, 'alice', 'orchestrator')) === $beforeSync + 1, 'reconnect refreshed the board selection once');
         stillWaiting($waiter, 'plain chatter did not wake on reconnect');
         fclose($waiter);
         $inbox = answer(request($alice, '/inbox?ack=1&session=parent', auth('alice')), 200);
@@ -306,6 +328,7 @@ function testDoorbell(): void
         $pending = array_replace($message, ['id' => 3, 'body' => 'already waiting']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$pending]] + EMPTY_INBOX));
         file_put_contents("$dir/clock-offset", '1801');
+        $beforeSync = count(boardCalls($dir, 'alice', 'orchestrator'));
         touch("$dir/alice-delay");
         $slowWaiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         $deadline = microtime(true) + 1;
@@ -321,6 +344,7 @@ function testDoorbell(): void
         $inbox = answer($slowWaiter, 200);
         unlink("$dir/alice-delay");
         check($inbox['messages'] === [$pending], 'arm delivers a pending ring even with a slow board and no hint');
+        check(count(boardCalls($dir, 'alice', 'orchestrator')) === $beforeSync + 1, 'safety read refreshed the board selection');
 
         $before = countReads($dir, 'bob');
         $bob = $addresses['bob'];
@@ -398,6 +422,38 @@ function testDoorbell(): void
         check(array_column($inbox['messages'], 'id') === range(1020, 1219), 'deferred inbox retains only the newest 200 messages');
         check(str_contains(file_get_contents("$dir/alice.err"), 'dropped 20 deferred messages'), 'deferred overflow logs the drop count');
         fclose($waiter);
+        $before = countReads($dir, 'alice');
+        $oldHook = startHook($dir, $alice, 'parent', $processes);
+        usleep(75000);
+        file_put_contents("$dir/alice-selected", 'new-parent');
+        $switchMessage = array_replace($message, ['id' => 1300, 'body' => 'wake the new parent']);
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$switchMessage]] + EMPTY_INBOX));
+        event($stream, 'epoch-10', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        hookResult($oldHook, 0, 0.2);
+        awaitReads($dir, 'alice', $before, 1);
+        $afterSwitch = boardCalls($dir, 'alice', 'read_inbox');
+        check($afterSwitch[$before][2] === ['session' => 'new-parent', 'ack' => false], 'switch retargets the hint read without acknowledging for the old hook');
+        answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 409);
+        answer(request($alice, '/inbox?session=parent', auth('alice')), 409);
+        $stderr = hookResult(startHook($dir, $alice, 'new-parent', $processes), 2, 0.3);
+        check(str_contains($stderr, 'wake the new parent'), 'new orchestrator hook got the wake');
+
+        touch("$dir/alice-orchestrator-offline");
+        $waiter = request($alice, '/inbox?wait=5&ring=1&ack=1&session=new-parent', auth('alice'));
+        stillWaiting($waiter, 'cached orchestrator can arm');
+        $before = countReads($dir, 'alice');
+        $outageMessage = array_replace($message, ['id' => 1301, 'body' => 'wake using the cache']);
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$outageMessage]] + EMPTY_INBOX));
+        event($stream, 'epoch-11', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        check(answer($waiter, 200)['messages'] === [$outageMessage], 'failed lookup falls back to the cached session');
+        check(countReads($dir, 'alice') === $before + 1, 'failed lookup still uses one inbox read');
+
+        unlink("$dir/alice-orchestrator-offline");
+        unlink("$dir/alice-selected");
+        $before = countReads($dir, 'alice');
+        event($stream, 'epoch-12', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+        awaitReads($dir, 'alice', $before, 1);
+        answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 200);
         checkIdleAtCapacity($alice, $doorbells['alice']);
     } finally {
         foreach (array_reverse($processes) as $process) {
