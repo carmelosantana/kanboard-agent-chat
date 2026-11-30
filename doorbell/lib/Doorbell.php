@@ -270,8 +270,8 @@ final class Doorbell
 
         if ($project === null) {
             // The board's write action requires an operator browser session and CSRF token.
-            if ($this->usesBoardSession() && $session !== $this->session && $this->hasFreshParent()) {
-                $this->respond($id, 409, ['error' => 'Kanboard has selected another orchestrator']);
+            if ($this->boardSession !== null && $session !== $this->session && $this->hasFreshParent()) {
+                $this->respond($id, 409, ['error' => 'another orchestrator is active']);
                 return;
             }
             $this->finishClaim($id, $session, null, ['orchestrator' => ['session' => $session]]);

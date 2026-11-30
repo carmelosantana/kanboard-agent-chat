@@ -97,8 +97,8 @@ before anything is acknowledged.
   selection if a lookup fails. A board-selected session stays fresh for 3600 seconds after the doorbell
   last sees it, with an initial window when the doorbell first learns the session or restarts with it
   cached. Once that window expires, another session can claim or arm as the local orchestrator. The
-  local replacement stays active until the board selects a different session through the operator panel
-  or the doorbell accepts a subsequent local claim.
+  local replacement stays active while fresh and retains precedence across restarts. The operator panel
+  can select a different session at any time.
 - **Skills autocomplete.** When a hook supplies its config directory, the doorbell scans its local skills
   and plugin cache in a background process. It sends the skill names for that agent to Kanboard when the
   list changes.

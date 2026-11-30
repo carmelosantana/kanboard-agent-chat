@@ -500,6 +500,7 @@ function testBoardParentExpiry(string $dir, string $address, $stream, array $mes
     stillWaiting($replacement, 'replacement armed after the board selection went stale');
     awaitReads($dir, 'alice', $before, 1);
     answer(request($address, '/inbox?session=new-parent', auth('alice')), 409);
+    answer(request($address, '/orchestrator', auth('alice'), ['session' => 'new-parent']), 409);
     $delivery = array_replace($message, ['id' => 1302, 'body' => 'wake the local replacement']);
     file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$delivery]] + EMPTY_INBOX));
     event($stream, 'epoch-13', 'rang', $hint);
@@ -519,6 +520,59 @@ function testBoardParentExpiry(string $dir, string $address, $stream, array $mes
     event($stream, 'epoch-15', 'rang', $hint);
     awaitReads($dir, 'alice', $before, 1);
     answer(request($address, '/inbox?session=board-again', auth('alice')), 409);
+}
+
+function testCachedOrchestrator(): void
+{
+    $dir = tempDirectory();
+    $offlineBoard = stream_socket_server('tcp://127.0.0.1:0', $errno, $error, STREAM_SERVER_BIND);
+    $boardUrl = 'http://'.stream_socket_get_name($offlineBoard, false);
+    file_put_contents("$dir/token", "alice-token\n");
+    chmod("$dir/token", 0600);
+    try {
+        $cases = [
+            'board selection with an old mtime' => ["\nparent", 'parent', time() - 3601],
+            'legacy local claim' => ['parent', 'parent', time()],
+            'local replacement for a stale board selection' => [
+                "\n\n".json_encode(['board' => 'old-parent', 'local' => 'parent']), 'parent', time(),
+            ],
+        ];
+        foreach ($cases as $name => [$cache, $session, $mtime]) {
+            file_put_contents("$dir/orchestrator", $cache);
+            touch("$dir/orchestrator", $mtime);
+            $listener = stream_socket_server('tcp://127.0.0.1:0');
+            $address = stream_socket_get_name($listener, false);
+            fclose($listener);
+            $process = proc_open([PHP_BINARY, dirname(__DIR__).'/doorbell.php'], [2 => ['file', "$dir/error", 'w']], $pipes, null, [
+                'DOORBELL_AGENT' => 'alice', 'DOORBELL_TOKEN_FILE' => "$dir/token", 'STATE_DIRECTORY' => $dir,
+                'DOORBELL_KANBOARD' => $boardUrl, 'DOORBELL_PORT' => explode(':', $address)[1],
+            ]);
+            check(is_resource($process), "$name: start doorbell process");
+            try {
+                $deadline = microtime(true) + 1;
+                do {
+                    $ready = @stream_socket_client("tcp://$address", $errno, $error, 0.01);
+                    if (is_resource($ready)) {
+                        fclose($ready);
+                        break;
+                    }
+                    usleep(1000);
+                } while (microtime(true) < $deadline);
+                check($ready !== false, "$name: doorbell started with the board unavailable");
+                answer(request($address, '/inbox?wait=1&session=worker', auth('alice')), 409);
+                answer(request($address, '/orchestrator', auth('alice'), ['session' => $session]), 200);
+            } finally {
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+    } finally {
+        fclose($offlineBoard);
+        foreach (glob("$dir/*") as $file) {
+            unlink($file);
+        }
+        rmdir($dir);
+    }
 }
 
 function testHookSkills(string $dir, string $address, array &$processes): void
