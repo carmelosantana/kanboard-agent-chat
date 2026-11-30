@@ -71,11 +71,9 @@ inbox hook) waits up to 5 s. A stopped board, or one behind a proxy that fails f
 lost in either case. A fix would make `wake()`'s reads non-blocking (curl_multi, like the stream), or back off
 the arm-time read after a failure.
 
-**Session-less `/inbox?wait`.** Observed: yes. With the orchestrator's hook armed, a `GET /inbox?wait=3&ring=1&ack=1`
-with no `session` gets past the 409 gate (which only checks a non-empty session) and supersedes the waiter. The
-orchestrator's hook gets 409 and exits 0, so the session stays unarmed until its next Stop. Only a hook whose
-stdin has no `session_id`, or a hand-written script, sends that. Not fixed here; the gate could treat an empty
-session as non-orchestrator whenever a fresh parent exists.
+**Session-less `/inbox?wait`.** Since `008ded6`, a wait request without a session ID returns HTTP 400 while a
+fresh parent exists, leaving the parent's hook armed. The Task 7 rerun reported `superseded: no`.
+In the original run, the session-less request superseded the armed hook, which received HTTP 409 and exited 0.
 
 ## Other findings
 
