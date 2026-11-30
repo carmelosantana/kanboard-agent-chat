@@ -35,6 +35,12 @@ if (PHP_SAPI === 'cli-server') {
         echo json_encode(['session' => @file_get_contents("$dir/$user-selected") ?: null]);
         return;
     }
+    if ($path === '/agentchat/skills' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $payload = json_decode(file_get_contents('php://input'), true);
+        file_put_contents("$dir/log", json_encode(['skills', $user, $payload])."\n", FILE_APPEND);
+        echo '{"ok":true}';
+        return;
+    }
     if ($path === '/realtime/ticket') {
         if ($user === 'bob') {
             usleep(1100000);
@@ -87,7 +93,7 @@ if (PHP_SAPI === 'cli-server') {
 
 if (PHP_SAPI === 'cli' && isset($argv[1]) && $argv[1] === 'clock-fixture') {
     [, , $dir, $board, $hub, $address] = $argv;
-    foreach (['CurlLoop', 'Kanboard', 'EventStream', 'WakeGuard', 'Doorbell'] as $class) {
+    foreach (['CurlLoop', 'Kanboard', 'EventStream', 'Skills', 'WakeGuard', 'Doorbell'] as $class) {
         require __DIR__."/../lib/$class.php";
     }
     $curl = new AgentChat\Doorbell\CurlLoop();
@@ -146,7 +152,7 @@ function event($socket, string $id, string $type, array $data = []): void
     fwrite($socket, "id: $id\r\nevent: $type\r\ndata: $json\r\n\r\n");
 }
 
-function startHook(string $dir, string $url, string $session, array &$processes)
+function startHook(string $dir, string $url, string $session, array &$processes, ?string $cfg = null)
 {
     $hooks = getenv('DOORBELL_TEST_HOOKS') ?: getenv('HOME').'/MCP/kanboard-mcp/chat/hooks';
     $log = "$dir/hook-".count($processes);
@@ -154,7 +160,7 @@ function startHook(string $dir, string $url, string $session, array &$processes)
         'PATH' => getenv('PATH'), 'HOME' => $dir, 'CHAT_URL' => "http://$url", 'KB_USER' => 'alice',
         'KB_KEY' => 'alice-token', 'KB_EP' => "http://$url/jsonrpc.php",
         'CHAT_DOORBELL_WAIT' => '2', 'CHAT_DOORBELL_BUDGET' => '2',
-    ]);
+    ] + ($cfg === null ? [] : ['CLAUDE_CONFIG_DIR' => $cfg]));
     $processes[] = $process;
     fwrite($pipes[0], json_encode(['session_id' => $session, 'cwd' => $dir]));
     fclose($pipes[0]);
@@ -248,6 +254,7 @@ function testDoorbell(): void
                 ? [PHP_BINARY, __FILE__, 'clock-fixture', $dir, $board, $hubUrl, $addresses[$user]]
                 : [PHP_BINARY, $entry];
             $processes[] = proc_open($command, [2 => ['file', "$dir/$user.err", 'w']], $pipes, null, [
+                'HOME' => $dir,
                 'STATE_DIRECTORY' => "$dir/$user-state", 'DOORBELL_AGENT' => $user, 'DOORBELL_TOKEN_FILE' => "$dir/$user", 'DOORBELL_KANBOARD' => "http://$board",
                 'DOORBELL_STREAM_URL' => "http://$hubUrl/v1/events", 'DOORBELL_HOST' => $host, 'DOORBELL_PORT' => $localPort,
             ]);
@@ -423,13 +430,13 @@ function testDoorbell(): void
         check(str_contains(file_get_contents("$dir/alice.err"), 'dropped 20 deferred messages'), 'deferred overflow logs the drop count');
         fclose($waiter);
         $before = countReads($dir, 'alice');
-        $oldHook = startHook($dir, $alice, 'parent', $processes);
-        usleep(75000);
+        $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
+        stillWaiting($old, 'old orchestrator was armed before the selection changed');
         file_put_contents("$dir/alice-selected", 'new-parent');
         $switchMessage = array_replace($message, ['id' => 1300, 'body' => 'wake the new parent']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$switchMessage]] + EMPTY_INBOX));
         event($stream, 'epoch-10', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
-        hookResult($oldHook, 0, 0.2);
+        answer($old, 409);
         awaitReads($dir, 'alice', $before, 1);
         $afterSwitch = boardCalls($dir, 'alice', 'read_inbox');
         check($afterSwitch[$before][2] === ['session' => 'new-parent', 'ack' => false], 'switch retargets the hint read without acknowledging for the old hook');
@@ -454,6 +461,7 @@ function testDoorbell(): void
         event($stream, 'epoch-12', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
         awaitReads($dir, 'alice', $before, 1);
         answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 200);
+        testHookSkills($dir, $alice, $processes);
         checkIdleAtCapacity($alice, $doorbells['alice']);
     } finally {
         foreach (array_reverse($processes) as $process) {
@@ -468,6 +476,43 @@ function testDoorbell(): void
             unlink($file);
         }
         rmdir($dir);
+    }
+}
+
+function testHookSkills(string $dir, string $address, array &$processes): void
+{
+    $cfg = "$dir/skills-config";
+    $plugin = "$cfg/plugins/cache/market/demo";
+    $fixtures = [
+        "$cfg/skills/local/SKILL.md" => "---\nname: my-skill\n---\n",
+        "$plugin/0.1.9/skills/old/SKILL.md" => "---\nname: old\n---\n",
+        "$plugin/0.1.10/skills/new/SKILL.md" => "---\nname: new\n---\n",
+        "$dir/outside/SKILL.md" => "---\nname: outside\n---\n",
+    ];
+    try {
+        foreach ($fixtures as $path => $contents) {
+            mkdir(dirname($path), 0700, true);
+            file_put_contents($path, $contents);
+        }
+        symlink("$dir/outside", "$cfg/skills/outside");
+        $oldHook = startHook($dir, $address, 'parent', $processes, $cfg);
+        $deadline = microtime(true) + 1;
+        while (boardCalls($dir, 'alice', 'skills') === [] && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        $newHook = startHook($dir, $address, 'parent', $processes, $cfg);
+        hookResult($oldHook, 0, 1);
+        hookResult($newHook, 0, 3);
+        check(boardCalls($dir, 'alice', 'skills') === [
+            ['skills', 'alice', ['skills' => ['demo:new', 'my-skill']]],
+        ], 'hooks report the installed skill names exactly once');
+    } finally {
+        @unlink("$cfg/skills/outside");
+        foreach (array_keys($fixtures) as $path) {
+            unlink($path);
+            for ($folder = dirname($path); $folder !== $dir && @rmdir($folder); $folder = dirname($folder)) {
+            }
+        }
     }
 }
 

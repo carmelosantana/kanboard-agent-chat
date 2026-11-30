@@ -17,6 +17,7 @@ require __DIR__.'/lib/Config.php';
 require __DIR__.'/lib/CurlLoop.php';
 require __DIR__.'/lib/Kanboard.php';
 require __DIR__.'/lib/EventStream.php';
+require __DIR__.'/lib/Skills.php';
 require __DIR__.'/lib/WakeGuard.php';
 require __DIR__.'/lib/Doorbell.php';
 

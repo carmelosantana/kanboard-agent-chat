@@ -27,6 +27,11 @@ final class Kanboard
         $this->request('GET', '/agentchat/orchestrator', null, $complete);
     }
 
+    public function reportSkills(array $skills, callable $complete): void
+    {
+        $this->request('POST', '/agentchat/skills', ['skills' => $skills], $complete);
+    }
+
     public function tool(string $name, array $arguments, callable $complete): void
     {
         $this->request('POST', '/mcp', [

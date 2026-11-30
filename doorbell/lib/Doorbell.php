@@ -31,6 +31,7 @@ final class Doorbell
     private ?float $reminderAt = null;
     private float $reminderRetryAt = 0;
     private WakeGuard $guard;
+    private readonly Skills $skills;
 
     public function __construct(
         private readonly Kanboard $board,
@@ -42,6 +43,7 @@ final class Doorbell
         private readonly ?\Closure $inboxClock = null,
     ) {
         $this->guard = new WakeGuard($agent);
+        $this->skills = new Skills($board);
         $cached = $stateFile !== null && is_file($stateFile) ? (string) file_get_contents($stateFile) : '';
         // A leading newline distinguishes a board selection from a legacy local claim.
         $this->boardSelected = str_starts_with($cached, "\n");
@@ -62,7 +64,7 @@ final class Doorbell
             $read = count($this->clients) < self::CLIENT_LIMIT ? [$server] : [];
             $write = [];
             $now = self::now();
-            $deadline = $this->events->deadline();
+            $deadline = min($this->events->deadline(), $this->skills->deadline());
             if (!$this->waking && !$this->syncingOrchestrator && $this->waiter !== null && $this->reminderAt !== null) {
                 $deadline = min($deadline, $this->reminderAt);
             }
@@ -115,6 +117,7 @@ final class Doorbell
             if (!$this->syncingOrchestrator) {
                 $this->checkForWake($now);
             }
+            $this->skills->tick($now);
         }
     }
 
@@ -181,6 +184,7 @@ final class Doorbell
                 $this->respond($id, 400, ['error' => 'invalid session ID']);
                 return;
             }
+            $this->skills->offer($params['cfg'] ?? null, $now);
             if ($session !== '' && $session !== $this->session && $this->hasFreshParent()) {
                 $this->respond($id, 409, ['error' => 'session is not the orchestrator']);
                 return;

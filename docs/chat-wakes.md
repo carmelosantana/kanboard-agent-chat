@@ -94,6 +94,9 @@ session as non-orchestrator whenever a fresh parent exists.
   still get 409 from the inbox when another session is the orchestrator. The doorbell uses its cached
   selection if a lookup fails. The hook's `POST /orchestrator` makes a local claim when the board has no
   selection. Changing the board's selection requires the operator panel.
+- **Skills autocomplete.** When a hook supplies its config directory, the doorbell scans its local skills
+  and plugin cache in a background process. It sends the skill names for that agent to Kanboard when the
+  list changes.
 - **A wake survives a short sleep.** The doorbell's answer sits in the socket buffer, so a stopped hook still wakes
   after SIGCONT. It is lost only if the hook dies, or if the sleep outlasts the hook's curl `--max-time` (wait + 10 s).
   The recovery is then the same as in the bake-off: the person's ask comes back as an open task (and re-rings), and
