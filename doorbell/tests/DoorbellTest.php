@@ -96,7 +96,7 @@ function tempDirectory(): string
     return $dir;
 }
 
-function request(string $address, string $path, ?string $auth = null, ?array $body = null)
+function request(string $address, string $path, ?string $auth = null, array|string|null $body = null)
 {
     $socket = stream_socket_client("tcp://$address", $errno, $error, 0.2);
     check(is_resource($socket), "connect to $address: $error");
@@ -237,6 +237,9 @@ function testDoorbell(): void
         }
 
         $alice = $addresses['alice'];
+        $invalidClaim = answer(request($alice, '/orchestrator', auth('alice'), 'parent'), 400);
+        check($invalidClaim === ['error' => 'expected a JSON object'], 'scalar claim is rejected before reading session fields');
+        check(file_get_contents("$dir/alice.err") === '', 'scalar claim emitted no PHP diagnostics');
         answer(request($alice, '/healthz'), 401);
         answer(request($alice, '/inbox?session=parent', auth('bob')), 401);
         answer(request($addresses['bob'], '/inbox?session=parent', auth('alice')), 401);
@@ -492,10 +495,12 @@ function testUnsafeConfig(): void
             ['board cleartext', ['DOORBELL_KANBOARD' => 'http://board.example.test']],
             ['stream cleartext', ['DOORBELL_STREAM_URL' => 'http://hub.example.test/v1/events']],
             ['group-readable token', []],
+            ['group-writable token', []],
             ['world-readable token', []],
         ] as [$name, $overrides]) {
             chmod($token, match ($name) {
                 'group-readable token' => 0640,
+                'group-writable token' => 0620,
                 'world-readable token' => 0604,
                 default => 0600,
             });

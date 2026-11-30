@@ -233,7 +233,12 @@ final class Doorbell
 
     private function claim(int $id, string $body, ?int $project): void
     {
-        $session = json_decode($body, true)['session'] ?? null;
+        $claim = json_decode($body, true);
+        if (!is_array($claim) || array_is_list($claim)) {
+            $this->respond($id, 400, ['error' => 'expected a JSON object']);
+            return;
+        }
+        $session = $claim['session'] ?? null;
         if (!is_string($session) || $session === '' || strlen($session) > 200 || trim($session) !== $session || str_contains($session, "\0")) {
             $this->respond($id, 400, ['error' => 'a session ID of 1–200 bytes is required']);
             return;

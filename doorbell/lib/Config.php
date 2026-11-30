@@ -27,7 +27,7 @@ final class Config
         }
         try {
             $mode = fstat($file)['mode'] ?? 0;
-            if (($mode & 0170000) !== 0100000 || ($mode & 0044) !== 0) {
+            if (($mode & 0170000) !== 0100000 || ($mode & 0077) !== 0) {
                 return null;
             }
             $token = trim((string) stream_get_contents($file));
