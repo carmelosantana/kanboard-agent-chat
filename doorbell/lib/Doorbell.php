@@ -229,7 +229,9 @@ final class Doorbell
                     $this->remember($inbox, $ack);
                 }
                 if (($this->clients[$id]['socket'] ?? null) === $socket) {
-                    $this->respond($id, $status, $status === 200 ? $this->withDeferred($session, $inbox, $ack) : $inbox);
+                    $this->respond($id, $status, $status === 200
+                        ? $this->hookInbox($this->withDeferred($session, $inbox, $ack), $ack)
+                        : $inbox);
                 } elseif ($status === 200 && $ack) {
                     $this->defer($session, $inbox);
                 }
@@ -496,13 +498,17 @@ final class Doorbell
                     return;
                 }
                 if (!$ack || $this->hasDelivery($filtered)) {
+                    if ($ack && $filtered['notice'] !== [] && $filtered['messages'] === [] && $filtered['reminders'] === []) {
+                        $this->defer($session, array_replace($inbox, ['notice' => []]));
+                    }
                     $inbox = $filtered;
                 }
                 // A known ring can vanish between recovery and ack. If a different
                 // batch was acknowledged, return it so the hook still sees it.
             }
             if ($this->hasDelivery($inbox)) {
-                $this->respond($id, 200, $waiter['ring'] ? $inbox : $this->withDeferred($session, $inbox, $ack));
+                $delivery = $waiter['ring'] ? $inbox : $this->withDeferred($session, $inbox, $ack);
+                $this->respond($id, 200, $this->hookInbox($delivery, $ack));
             }
         });
     }
@@ -528,14 +534,14 @@ final class Doorbell
 
     private function hasDelivery(array $inbox): bool
     {
-        return $inbox['messages'] !== [] || $inbox['reminders'] !== [];
+        return $inbox['messages'] !== [] || $inbox['reminders'] !== [] || $inbox['notice'] !== [];
     }
 
     private function defer(string $session, array $inbox): void
     {
         if ($this->hasDelivery($inbox)) {
             $batch = $this->withDeferred($session, $inbox, true);
-            foreach (['messages', 'reminders'] as $kind) {
+            foreach (['messages', 'reminders', 'notice'] as $kind) {
                 $dropped = count($batch[$kind]) - self::DEFERRED_LIMIT;
                 if ($dropped > 0) {
                     fwrite(STDERR, "doorbell: dropped $dropped deferred $kind\n");
@@ -554,8 +560,25 @@ final class Doorbell
         if ($ack) {
             unset($this->deferred[$session]);
         }
-        $inbox['messages'] = array_merge($deferred['messages'], $inbox['messages']);
-        $inbox['reminders'] = array_merge($deferred['reminders'], $inbox['reminders']);
+        foreach (['messages', 'reminders', 'notice'] as $kind) {
+            $inbox[$kind] = array_merge($deferred[$kind], $inbox[$kind]);
+        }
+        return $inbox;
+    }
+
+    private function hookInbox(array $inbox, bool $ack): array
+    {
+        if ($ack) {
+            // The installed hooks only render messages and reminders. Give them a
+            // display entry while retaining the typed notice for other consumers.
+            foreach ($inbox['notice'] as $notice) {
+                preg_match('/read_room (project:[0-9]+)$/D', $notice, $room);
+                $inbox['messages'][] = [
+                    'id' => 'notice', 'room' => $room[1] ?? 'system', 'from' => 'AgentChat',
+                    'body' => $notice, 'ring' => false,
+                ];
+            }
+        }
         return $inbox;
     }
 
@@ -585,7 +608,7 @@ final class Doorbell
 
     private static function emptyInbox(): array
     {
-        return ['messages' => [], 'reminders' => [], 'open' => []];
+        return ['messages' => [], 'reminders' => [], 'open' => [], 'notice' => []];
     }
 
     private static function now(): float

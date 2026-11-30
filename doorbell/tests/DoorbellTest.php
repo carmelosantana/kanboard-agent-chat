@@ -459,6 +459,7 @@ function testDoorbell(): void
         check(countReads($dir, 'alice') === $before + 1, 'failed lookup still uses one inbox read');
 
         unlink("$dir/alice-orchestrator-offline");
+        testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
         $before = countReads($dir, 'alice');
@@ -481,6 +482,37 @@ function testDoorbell(): void
         }
         rmdir($dir);
     }
+}
+
+function testQueueNotices(string $dir, string $alice, $stream, array &$processes): void
+{
+    $url = '/inbox?session=new-parent';
+    $notice = '1 older post not shown — read_room project:1';
+    $hook = startHook($dir, $alice, 'new-parent', $processes);
+    usleep(50000);
+    file_put_contents("$dir/alice-inbox", json_encode(['notice' => [$notice]] + EMPTY_INBOX));
+    event($stream, 'epoch-101', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+    check(substr_count(hookResult($hook, 2, 1), $notice) === 1, 'a notice alone wakes the hook and is printed once');
+    check(hookResult(startHook($dir, $alice, 'new-parent', $processes), 0, 3) === '', 'the next hook is silent');
+
+    file_put_contents("$dir/alice-inbox", json_encode(['notice' => [$notice]] + EMPTY_INBOX));
+    touch("$dir/alice-delay");
+    @unlink("$dir/alice-read-started");
+    $request = request($alice, $url.'&ack=1', auth('alice'));
+    $deadline = microtime(true) + 1;
+    while (!is_file("$dir/alice-read-started") && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    check(is_file("$dir/alice-read-started"), 'acknowledging read started');
+    fclose($request);
+    unlink("$dir/alice-delay");
+    $peek = answer(request($alice, $url, auth('alice')), 200);
+    check($peek['notice'] === [$notice] && $peek['messages'] === [], 'a peek preserves the deferred notice without printing it');
+    $delivery = answer(request($alice, $url.'&ack=1', auth('alice')), 200);
+    check($delivery['notice'] === [$notice] && array_column($delivery['messages'], 'body') === [$notice],
+        'the next explicit acknowledging read prints the deferred notice');
+    $later = answer(request($alice, $url.'&ack=1', auth('alice')), 200);
+    check($later['notice'] === [] && $later['messages'] === [], 'an acknowledged deferred notice is cleared');
 }
 
 function testBoardParentExpiry(string $dir, string $address, $stream, array $message): void
