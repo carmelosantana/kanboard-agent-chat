@@ -157,7 +157,7 @@ class SchemaTest extends Base
             $this->assertStringContainsString('function version_4', $src, $d);
             $this->assertStringContainsString('function version_5', $src, $d);
             $this->assertStringContainsString('function version_6', $src, $d);
-            $this->assertMatchesRegularExpression('/function version_7.*ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NULL/s', $src, $d);
+            $this->assertMatchesRegularExpression('/function version_7.*DELETE FROM agentchat_leases.*ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER '.($d === 'Sqlite' ? 'NULL' : 'NOT NULL').'/s', $src, $d);
             preg_match_all('/CREATE TABLE IF NOT EXISTS (agentchat_\w+) /', $src, $tables);
             $this->assertEqualsCanonicalizing(self::TABLES, $tables[1], $d);
         }

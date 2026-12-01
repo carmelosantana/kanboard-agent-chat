@@ -99,8 +99,12 @@ final class LeaseModel extends Base
         }
         if ($replayRow !== null) {
             $lease = self::formatLease($replayRow);
+            if ($lease['project_id'] !== $projectId) {
+                // The caller may have lost access to that project, so nothing about the lease is returned.
+                return ['error' => 'idempotency_key already used in another project'];
+            }
             $samePaths = count($lease['paths']) === count($paths) && array_diff($lease['paths'], $paths) === [];
-            if ($lease['repo'] === $repo && $lease['project_id'] === $projectId && $samePaths) {
+            if ($lease['repo'] === $repo && $samePaths) {
                 return ['lease' => $lease, 'existing' => true];
             }
             return ['error' => 'idempotency_key already used for other paths', 'lease' => $lease];
@@ -146,8 +150,8 @@ final class LeaseModel extends Base
         $admin = $this->isAdmin($userId);
         $projectId = $row['project_id'] === null ? null : (int) $row['project_id'];
         $holder = (int) $row['user_id'] === $userId;
-        // Outside the lease's project its existence is not revealed; a projectless legacy lease is its holder's.
-        $visible = $admin || ($projectId === null ? $holder : (new AccessPolicy($this->container))->canView($userId, $projectId));
+        // Outside the lease's project its existence is not revealed.
+        $visible = $admin || ($projectId !== null && (new AccessPolicy($this->container))->canView($userId, $projectId));
         if (! $visible) {
             return $missing;
         }
@@ -161,7 +165,7 @@ final class LeaseModel extends Base
         return $update->rowCount() === 1 ? ['released' => $id] : $missing;
     }
 
-    /** Live leases in projects $userId can view (app admins: all, projectless legacy ones too), optionally in one project. */
+    /** Live leases in projects $userId can view (app admins: all), optionally in one project. */
     public function listLive(int $userId, ?int $projectId = null, ?int $now = null): array
     {
         $admin = $this->isAdmin($userId);

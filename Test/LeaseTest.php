@@ -18,6 +18,7 @@ class LeaseTest extends Base
     private int $outsider;
     private int $viewer;
     private int $admin;
+    private int $legacyRowsAfterMigration;
 
     protected function setUp(): void
     {
@@ -27,7 +28,14 @@ class LeaseTest extends Base
 
         $pdo = $this->container['db']->getConnection();
         \Kanboard\Plugin\AgentChat\Schema\version_4($pdo);
+        // A live lease from before schema 7 has no project, so the migration drops it (leases last an hour at most).
+        $legacyHolder = (int) $this->container['userModel']->create(['username' => 'legacy']);
+        $this->container['db']->table(LeaseModel::TABLE)->persist([
+            'user_id' => $legacyHolder, 'repo' => self::REPO, 'paths' => '["src"]', 'reason' => 'old',
+            'idem_key' => null, 'created_at' => time(), 'expires_at' => time() + 600,
+        ]);
         \Kanboard\Plugin\AgentChat\Schema\version_7($pdo);
+        $this->legacyRowsAfterMigration = $this->container['db']->table(LeaseModel::TABLE)->count();
         $this->leases = new LeaseModel($this->container);
         $this->project = (int) $this->container['projectModel']->create(['name' => 'Main']);
         $this->otherProject = (int) $this->container['projectModel']->create(['name' => 'Other']);
@@ -175,19 +183,9 @@ class LeaseTest extends Base
         $this->assertSame(['released' => $lease['id']], $this->leases->release($this->admin, $lease['id'], self::NOW));
     }
 
-    public function testAProjectlessLegacyLeaseStillConflictsAndOnlyAdminsSeeIt(): void
+    public function testSchemaSevenDropsProjectlessLeases(): void
     {
-        $legacy = (int) $this->container['db']->table(LeaseModel::TABLE)->persist([
-            'user_id' => $this->agentB, 'repo' => self::REPO, 'paths' => '["src"]', 'reason' => 'old',
-            'idem_key' => null, 'created_at' => self::NOW, 'expires_at' => self::NOW + 600,
-        ]);
-
-        $conflict = $this->reserve($this->agentA, ['src/x']);
-        $this->assertSame('held in another project', $conflict['error']);
-        $this->assertSame([], $this->leases->listLive($this->agentB, now: self::NOW));
-        $this->assertSame([$legacy], array_column($this->leases->listLive($this->admin, now: self::NOW), 'id'));
-        $this->assertNull($this->leases->listLive($this->admin, now: self::NOW)[0]['project_id']);
-        $this->assertSame(['released' => $legacy], $this->leases->release($this->agentB, $legacy, self::NOW), 'the holder may drop it');
+        $this->assertSame(0, $this->legacyRowsAfterMigration);
     }
 
     public function testExplicitIdempotencyKeyReplaysTheSameScopeAndPaths(): void
@@ -203,14 +201,15 @@ class LeaseTest extends Base
         $this->assertSame('held in another project', $moved['error'], 'another user\'s key never replays');
     }
 
-    public function testAReplayInAnotherProjectIsRefused(): void
+    public function testAKeyUsedInAnotherProjectIsRefusedWithoutDetail(): void
     {
         $this->container['projectUserRoleModel']->addUser($this->otherProject, $this->agentA, Role::PROJECT_MEMBER);
-        $first = $this->reserve($this->agentA, ['src'], idempotencyKey: 'retry');
+        $this->reserve($this->agentA, ['src'], idempotencyKey: 'retry', reason: 'secret plan');
+        $this->container['projectUserRoleModel']->removeUser($this->project, $this->agentA);
         $moved = $this->reserve($this->agentA, ['src'], $this->otherProject, idempotencyKey: 'retry');
 
-        $this->assertSame('idempotency_key already used for other paths', $moved['error']);
-        $this->assertSame($first['lease'], $moved['lease']);
+        // Even after losing access to the first project, the caller learns nothing about that lease.
+        $this->assertSame(['error' => 'idempotency_key already used in another project'], $moved);
     }
 
     public function testKeylessReservationCreatesAFreshLeaseForTheSamePaths(): void

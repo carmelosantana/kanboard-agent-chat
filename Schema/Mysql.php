@@ -190,8 +190,9 @@ function version_6($pdo)
 
 function version_7($pdo)
 {
-    // Leases belong to a project; rows from before v7 stay projectless (admins see and release them).
-    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NULL,
+    // Leases belong to a project. Rows from before v7 have none and last an hour at most, so they go.
+    $pdo->exec('DELETE FROM agentchat_leases');
+    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL,
         ADD CONSTRAINT agentchat_leases_project_fk FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
         ADD KEY agentchat_leases_holder_idx (user_id, released_at, expires_at)');
 }
