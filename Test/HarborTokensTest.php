@@ -74,7 +74,7 @@ class HarborTokensTest extends Base
         $this->assertSame(['chat'], $this->modules('TaskViewController', 'show', '', $task), 'the drawer button renders here');
         $this->assertSame([], $this->modules('TaskViewController', 'show', '', 0), 'no task, no button');
         $this->assertSame([], $this->modules('BoardViewController', 'show'));
-        $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
+        $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
         $this->assertSame([], $this->modules('RoomController', 'show', 'AnotherPlugin'));
 
         $login($viewer);

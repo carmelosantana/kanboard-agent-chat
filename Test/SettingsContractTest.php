@@ -3,8 +3,11 @@ require_once 'tests/units/Base.php';
 
 use Kanboard\Core\Http\Request;
 use Kanboard\Core\Http\Response;
+use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\AgentChat\Controller\ChatSettingsController;
+use Kanboard\Plugin\AgentChat\Model\AiGate;
 use Kanboard\Plugin\AgentChat\Model\LimitsSettings;
+use Kanboard\Plugin\AgentChat\Model\ProjectSettings;
 use Kanboard\Plugin\AgentChat\Plugin;
 use Kanboard\ServiceProvider\ApiProvider;
 use KanboardTests\units\Base;
@@ -27,16 +30,7 @@ class SettingsContractTest extends Base
         $this->assertTrue($this->container['configModel']->save($values));
         $this->container['memoryCache']->flush();
 
-        $html = '';
-        $response = $this->createMock(Response::class);
-        $response->expects($this->once())->method('html')->willReturnCallback(
-            function (string $body, int $status) use (&$html): void {
-                $this->assertSame(200, $status);
-                $html = $body;
-            }
-        );
-        $this->container['response'] = $response;
-        (new ChatSettingsController($this->container))->limits();
+        $html = $this->renderSettings('limits');
 
         $this->assertSettingsContract($html, 'split', '#config-section .sidebar-content');
 
@@ -82,14 +76,101 @@ class SettingsContractTest extends Base
         }
     }
 
+    public function testProjectPageRendersTheScopedSettingsContract(): void
+    {
+        $projectId = (int) $this->container['projectModel']->create(['name' => 'Website']);
+        $managerId = (int) $this->container['userModel']->create(['username' => 'mona']);
+        $this->container['projectUserRoleModel']->addUser($projectId, $managerId, Role::PROJECT_MANAGER);
+        $this->container['userSession']->initialize($this->container['userModel']->getById($managerId));
+        $this->container[AiGate::CONNECTOR_OVERRIDE] = false;
+        $settings = new ProjectSettings($this->container, $projectId);
+        $settings->setBotEnabled(true);
+        $settings->setAskRole('everyone');
+        $settings->setBotImages(true);
+        $this->route('ChatSettingsController', 'project', 'AgentChat', ['project_id' => $projectId]);
+
+        $html = $this->renderSettings('project');
+        $this->assertSettingsContract($html, 'split', '.sidebar-content', 'project');
+
+        $document = \Dom\HTMLDocument::createFromString($html, LIBXML_NOERROR);
+        $page = $document->querySelector('.sidebar-content [data-slot="settings-page"]');
+        $intro = $page->querySelector('[data-slot="settings-intro"] .alert');
+        $this->assertNotNull($intro);
+        $this->assertStringContainsString('The project bot is unavailable', $intro->textContent);
+        $form = $page->querySelector('form[data-settings-form]');
+        $this->assertSame('post', $form->getAttribute('method'));
+        $this->assertNotNull($form->querySelector('input[name="csrf_token"]'));
+        $this->assertSame('All changes saved', trim($form->querySelector('[data-part="state"]')->textContent));
+        $this->assertSame('Discard', trim($form->querySelector('button[data-action="discard"]')->textContent));
+
+        $sections = $form->querySelectorAll('[data-slot="settings-section"]');
+        $this->assertCount(1, $sections);
+        $section = $sections->item(0);
+        $this->assertSame('agentchat-project-bot-settings', $section->id);
+        $this->assertSame('Project bot', trim($section->querySelector('h3')->textContent));
+
+        $rows = $section->querySelectorAll('[data-slot="setting"]');
+        $fields = [
+            ['bot_enabled', 'Project bot', 'Answers @bot in the chat and in the task drawer.'],
+            ['ask_role', 'Who may ask the bot', 'Viewers can only ask when this is set to Everyone.'],
+            ['bot_images', 'Send images to the bot', 'Images always stay in the chat for people; with this off the bot answers from the text alone.'],
+        ];
+        $this->assertCount(count($fields), $rows);
+        foreach ($fields as $index => [$name, $label, $help]) {
+            $row = $rows->item($index);
+            $field = $row->querySelector('[data-part="control"] [name="'.$name.'"]');
+            $this->assertNotNull($field);
+            $this->assertSame($label, trim($row->querySelector('label')->textContent));
+            $this->assertSame($field->id, $row->querySelector('label')->getAttribute('for'));
+            $desc = $row->querySelector('[data-part="desc"]');
+            $this->assertSame($help, trim($desc->textContent));
+            $this->assertSame($desc->id, $field->getAttribute('aria-describedby'));
+            $error = $row->querySelector('[data-part="error"]');
+            $this->assertNotNull($error);
+            $this->assertTrue($error->hasAttribute('hidden'));
+            $this->assertSame('', trim($error->textContent));
+            if ($name === 'ask_role') {
+                $this->assertSame('md', $row->getAttribute('data-width'));
+                $this->assertSame('select', $field->localName);
+                $this->assertNotNull($field->querySelector('option[value="everyone"][selected]'));
+            } else {
+                $this->assertSame('toggle', $row->getAttribute('data-kind'));
+                $this->assertSame('input', $field->localName);
+                $this->assertSame('checkbox', $field->getAttribute('type'));
+                $this->assertSame('switch', $field->getAttribute('role'));
+                $this->assertSame('switch', $field->getAttribute('data-slot'));
+                $this->assertSame('1', $field->getAttribute('value'));
+                $this->assertTrue($field->hasAttribute('checked'));
+            }
+        }
+    }
+
     public function testKitModulesRequestSettingsOnlyForTheSettingsController(): void
     {
         $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'limits', 'AgentChat'));
         $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'saveLimits', 'AgentChat'));
-        $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
+        $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'project', 'AgentChat'));
+        $this->assertSame(['settings'], $this->modules('ChatSettingsController', 'saveProject', 'AgentChat'));
+        $this->assertSame([], $this->modules('ChatSettingsController', 'unknown', 'AgentChat'));
         $this->assertSame(['chat'], $this->modules('RoomController', 'show', 'AgentChat'), 'the chat page asks for the chat module, not settings');
         $this->assertSame([], $this->modules('DashboardController', 'show'));
         $this->assertSame([], $this->modules('ChatSettingsController', 'limits', 'AnotherPlugin'));
+        $this->assertSame([], $this->modules('ChatSettingsController', 'project', 'AnotherPlugin'));
+    }
+
+    private function renderSettings(string $action): string
+    {
+        $html = '';
+        $response = $this->createMock(Response::class);
+        $response->expects($this->once())->method('html')->willReturnCallback(
+            function (string $body, int $status) use (&$html): void {
+                $this->assertSame(200, $status);
+                $html = $body;
+            }
+        );
+        $this->container['response'] = $response;
+        (new ChatSettingsController($this->container))->$action();
+        return $html;
     }
 
     private function modules(string $controller, string $action, string $plugin = ''): array
@@ -101,16 +182,16 @@ class SettingsContractTest extends Base
         return $requested;
     }
 
-    private function route(string $controller, string $action, string $plugin): void
+    private function route(string $controller, string $action, string $plugin, array $query = []): void
     {
         unset($this->container['request']);
         $this->container['request'] = new Request(
-            $this->container, ['REQUEST_METHOD' => 'GET'], compact('controller', 'action', 'plugin'), [], [], []
+            $this->container, ['REQUEST_METHOD' => 'GET'], compact('controller', 'action', 'plugin') + $query, [], [], []
         );
         $this->container['router']->dispatch();
     }
 
-    private function assertSettingsContract(string $html, string $layout, string $contentSelector): void
+    private function assertSettingsContract(string $html, string $layout, string $contentSelector, ?string $scope = null): void
     {
         $document = \Dom\HTMLDocument::createFromString($html, LIBXML_NOERROR);
         $content = $document->querySelector($contentSelector);
@@ -120,6 +201,11 @@ class SettingsContractTest extends Base
         $page = $pages->item(0);
         $this->assertContains($layout, ['split', 'indexed']);
         $this->assertSame($layout, $page->getAttribute('data-layout'));
+        if ($scope === null) {
+            $this->assertFalse($page->hasAttribute('data-scope'));
+        } else {
+            $this->assertSame($scope, $page->getAttribute('data-scope'));
+        }
 
         $forms = $content->querySelectorAll('form[data-settings-form]');
         $this->assertCount(1, $forms);

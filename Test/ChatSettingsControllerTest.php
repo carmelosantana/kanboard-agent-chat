@@ -6,6 +6,7 @@ use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Core\Http\Request;
 use Kanboard\Core\Http\Response;
 use Kanboard\Core\Security\Role;
+use Kanboard\Middleware\ProjectAuthorizationMiddleware;
 use Kanboard\Plugin\AgentChat\Controller\ChatSettingsController;
 use Kanboard\Plugin\AgentChat\Model\AiGate;
 use Kanboard\Plugin\AgentChat\Model\LimitsSettings;
@@ -58,10 +59,10 @@ class ChatSettingsControllerTest extends Base
     }
 
     /** @return array{status: int, body: string, redirect: ?string} */
-    private function call(string $action, array $get = [], array $post = []): array
+    private function call(string $action, array $get = [], array $post = [], bool $withCsrf = true): array
     {
         $server = ['REQUEST_METHOD' => $post === [] ? 'GET' : 'POST'];
-        if ($post !== []) {
+        if ($post !== [] && $withCsrf) {
             $post['csrf_token'] = $this->container['token']->getCSRFToken();
         }
         $this->container['request'] = new Request($this->container, $server, $get, $post, [], []);
@@ -95,16 +96,46 @@ class ChatSettingsControllerTest extends Base
     public function testMemberCannotChangeProjectSettings(): void
     {
         $this->loginAs($this->member);
+        $query = ['project_id' => $this->project];
+        $post = ['ask_role' => 'everyone', 'bot_images' => '1'];
+        $before = $this->container['projectMetadataModel']->getAll($this->project);
+
+        // Check middleware separately so the controller's own guard cannot mask a widened access map.
+        $request = new Request($this->container, ['REQUEST_METHOD' => 'POST'], $query + [
+            'controller' => 'ChatSettingsController', 'action' => 'saveProject', 'plugin' => 'AgentChat',
+        ], $post + ['csrf_token' => $this->container['token']->getCSRFToken()], [], []);
+        $this->container['request'] = $request;
+        $this->container['router']->dispatch();
         try {
-            $this->call('saveProject', ['project_id' => $this->project], ['ask_role' => 'everyone']);
+            (new ProjectAuthorizationMiddleware($this->container))->execute();
+            $this->fail('middleware must refuse a project member');
+        } catch (AccessForbiddenException) {
+        }
+
+        try {
+            $this->call('saveProject', $query, $post);
             $this->fail('a member may not change the settings');
         } catch (AccessForbiddenException) {
         }
-        $this->assertSame('members', $this->settings()->askRole());
-        $this->assertTrue($this->settings()->botEnabled());
+        $this->container['memoryCache']->flush();
+        $this->assertSame($before, $this->container['projectMetadataModel']->getAll($this->project));
 
         $this->expectException(AccessForbiddenException::class);
         $this->call('project', ['project_id' => $this->project]);
+    }
+
+    public function testSaveRefusesAMissingCsrfToken(): void
+    {
+        $this->loginAs($this->manager);
+        $before = $this->container['projectMetadataModel']->getAll($this->project);
+
+        $this->expectException(AccessForbiddenException::class);
+        try {
+            $this->call('saveProject', ['project_id' => $this->project], ['ask_role' => 'everyone', 'bot_images' => '1'], withCsrf: false);
+        } finally {
+            $this->container['memoryCache']->flush();
+            $this->assertSame($before, $this->container['projectMetadataModel']->getAll($this->project));
+        }
     }
 
     public function testManagerSavesProjectSettings(): void
@@ -147,16 +178,31 @@ class ChatSettingsControllerTest extends Base
         $this->assertSame('p1', $this->storedBotProfile(), 'stored values are left in place, untouched');
     }
 
-    public function testInvalidAskRoleRejected(): void
+    public function testRejectedAskRoleShowsTheFieldError(): void
     {
         $this->loginAs($this->manager);
+        $this->settings()->setBotImages(false);
 
-        $out = $this->call('saveProject', ['project_id' => $this->project], ['bot_enabled' => '0', 'ask_role' => 'admins']);
+        $out = $this->call('saveProject', ['project_id' => $this->project], ['bot_enabled' => '0', 'ask_role' => 'nobody', 'bot_images' => '1']);
 
         $this->assertSame(400, $out['status']);
-        $this->assertStringContainsString('name="ask_role"', $out['body'], 'the form again, with the error');
+        $document = \Dom\HTMLDocument::createFromString($out['body'], LIBXML_NOERROR);
+        $select = $document->querySelector('select[name="ask_role"]');
+        $this->assertNotNull($select);
+        $this->assertSame('true', $select->getAttribute('aria-invalid'));
+        $this->assertNotNull($select->querySelector('option[value="nobody"][selected]'));
+        $row = $select->closest('[data-slot="setting"]');
+        $error = $row->querySelector('[data-part="error"]');
+        $this->assertNotNull($error);
+        $this->assertFalse($error->hasAttribute('hidden'));
+        $this->assertSame('Choose who may ask the bot.', trim($error->textContent));
+        $this->assertSame($row->querySelector('[data-part="desc"]')->id.' '.$error->id, $select->getAttribute('aria-describedby'));
+        $this->assertSame('1 field needs fixing', trim($document->querySelector('[data-slot="save-bar"] [data-part="state"]')->textContent));
+        $this->assertFalse($document->querySelector('input[name="bot_enabled"]')->hasAttribute('checked'));
+        $this->assertTrue($document->querySelector('input[name="bot_images"]')->hasAttribute('checked'));
         $this->assertTrue($this->settings()->botEnabled(), 'nothing saved');
         $this->assertSame('members', $this->settings()->askRole());
+        $this->assertFalse($this->settings()->botImages());
     }
 
     public function testWithoutAiConnectorTheBotIsShownUnavailable(): void

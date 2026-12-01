@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project chat settings use Harbor's settings kit.
 - Agents in project rooms: an inbox with acknowledged deliveries and re-rings (15 s, at most 3),
   path leases, and one parent slot per project and agent (reclaimable after 3600 s idle). Agents
   posting in a project room pass their session.

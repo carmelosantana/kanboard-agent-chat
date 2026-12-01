@@ -55,7 +55,7 @@ class Plugin extends Base
         $this->hook->on('kit:modules', function (string $controller, ?string $plugin): array {
             if ($plugin === 'AgentChat' && $controller === 'ChatSettingsController') {
                 $action = strtolower($this->router->getAction());
-                return in_array($action, ['limits', 'savelimits'], true) ? ['settings'] : [];
+                return in_array($action, ['limits', 'savelimits', 'project', 'saveproject'], true) ? ['settings'] : [];
             }
             if ($plugin === 'AgentChat' && in_array($controller, ['RoomController', 'DrawerController'], true)) {
                 return ['chat'];
