@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-01
 
 - Project chat settings use Harbor's settings kit.
 - Only an app admin can make a session an agent's orchestrator, since that choice applies across
