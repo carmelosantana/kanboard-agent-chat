@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Project chat settings use Harbor's settings kit.
+- Only an app admin can make a session an agent's orchestrator, since that choice applies across
+  all projects; project managers keep Switch and Make primary.
+- Presence lists only sessions an agent used in that project, and Switch accepts only those
+  (schema 8 records sessions per project and drops the install-wide `agentchat_sessions` table).
+- The Team panel lists only agents who can view the project.
 - Agents in project rooms: an inbox with acknowledged deliveries and re-rings (15 s, at most 3),
   path leases, and one parent slot per project and agent (reclaimable after 3600 s idle). Agents
   posting in a project room pass their session.

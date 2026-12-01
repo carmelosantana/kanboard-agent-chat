@@ -15,6 +15,7 @@ class SchemaTest extends Base
         'agentchat_project_primary',
         'agentchat_sessions',
         'agentchat_agent_preferences',
+        'agentchat_session_projects',
     ];
 
     // Every UNIQUE is a named index with the same name in all three dialects, so a later
@@ -150,7 +151,7 @@ class SchemaTest extends Base
             foreach (array_keys(self::UNIQUE_INDEXES) as $index) {
                 $this->assertStringContainsString($index, $src, "$d: $index");
             }
-            $this->assertStringContainsString('const VERSION = 7;', $src, $d);
+            $this->assertStringContainsString('const VERSION = 8;', $src, $d);
             $this->assertStringContainsString('function version_1', $src, $d);
             $this->assertStringContainsString('function version_2', $src, $d);
             $this->assertStringContainsString('function version_3', $src, $d);
@@ -158,6 +159,7 @@ class SchemaTest extends Base
             $this->assertStringContainsString('function version_5', $src, $d);
             $this->assertStringContainsString('function version_6', $src, $d);
             $this->assertMatchesRegularExpression('/function version_7.*DELETE FROM agentchat_leases.*ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER '.($d === 'Sqlite' ? 'NULL' : 'NOT NULL').'/s', $src, $d);
+            $this->assertMatchesRegularExpression('/function version_8.*CREATE TABLE IF NOT EXISTS agentchat_session_projects /s', $src, $d);
             preg_match_all('/CREATE TABLE IF NOT EXISTS (agentchat_\w+) /', $src, $tables);
             $this->assertEqualsCanonicalizing(self::TABLES, $tables[1], $d);
         }

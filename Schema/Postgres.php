@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 7;
+const VERSION = 8;
 
 // UNIQUE keys are named unique indexes (same names in every dialect) so a later version can drop them.
 function version_1($pdo)
@@ -178,4 +178,20 @@ function version_7($pdo)
     $pdo->exec('DELETE FROM agentchat_leases');
     $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE');
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_leases_holder_idx ON agentchat_leases(user_id, released_at, expires_at)');
+}
+
+function version_8($pdo)
+{
+    // A session is shown in a project only after it worked there, so session ids never leak across projects.
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_session_projects (
+        user_id INTEGER NOT NULL,
+        session_id TEXT COLLATE "C" NOT NULL,
+        project_id INTEGER NOT NULL,
+        last_seen BIGINT NOT NULL,
+        PRIMARY KEY(user_id, session_id, project_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+    )');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_session_projects_seen_idx ON agentchat_session_projects(project_id, last_seen)');
+    $pdo->exec('DROP TABLE IF EXISTS agentchat_sessions');
 }

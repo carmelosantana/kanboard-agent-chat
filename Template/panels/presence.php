@@ -35,7 +35,7 @@ use ChatParts\View\Avatar;
                         <?php foreach ([
                             'switch' => $isParent ? null : t('Switch'),
                             'makePrimary' => $isPrimary ? null : t('Make primary'),
-                            'makeOrchestrator' => $isOrchestrator ? null : t('Make orchestrator'),
+                            'makeOrchestrator' => $isOrchestrator || ! $can_orchestrate ? null : t('Make orchestrator'),
                         ] as $action => $label): ?>
                             <?php if ($label !== null): ?>
                                 <button type="submit" class="btn" formaction="<?= $this->url->href('PanelController', $action, ['plugin' => 'AgentChat', 'project_id' => $project_id]) ?>"><?= $host->escape($label) ?></button>

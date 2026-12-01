@@ -158,12 +158,13 @@ class PanelControllerTest extends Base
         $slots = new ParentSlotModel($this->container);
         $slots->claim($this->project, $lead, 'lead-session');
         $slots->claim($this->project, $agent, 'current');
-        $this->assertSame([], $slots->readInbox($agent, 'next')['messages']);
+        $this->assertSame('slot held', $slots->claim($this->project, $agent, 'next')['error']);
 
         $html = $this->fragment('presence', $manager);
-        foreach (['next', 'Switch', 'Make primary', 'Make orchestrator'] as $label) {
+        foreach (['next', 'Switch', 'Make primary'] as $label) {
             $this->assertStringContainsString($label, $html);
         }
+        $this->assertStringNotContainsString('Make orchestrator', $html);
         $this->assertStringNotContainsString('Make orchestrator', $this->fragment('presence'));
 
         $this->assertSame(200, $this->operator('switch', $manager, $agent, 'next')['status']);
@@ -173,9 +174,10 @@ class PanelControllerTest extends Base
         $this->assertSame(200, $this->operator('makePrimary', $manager, $agent, 'next')['status']);
         $this->assertSame($agent, $slots->primaryUserId($this->project));
 
-        $this->assertSame(200, $this->operator('makeOrchestrator', $manager, $agent, 'next')['status']);
-        $this->assertSame('next', $this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
         $admin = (int) $this->container['userModel']->create(['username' => 'site-admin', 'role' => Role::APP_ADMIN]);
+        $this->assertStringContainsString('Make orchestrator', $this->fragment('presence', $admin));
+        $this->assertSame(200, $this->operator('makeOrchestrator', $admin, $agent, 'next')['status']);
+        $this->assertSame('next', $this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
         $this->assertSame(200, $this->operator('makeOrchestrator', $admin, $agent, 'current')['status']);
         $this->assertSame('current', $this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
         $this->assertNull($this->endpoint('orchestrator', 'GET', $lead, ['user_id' => $agent])['body']['session']);
@@ -184,6 +186,41 @@ class PanelControllerTest extends Base
 
         $this->assertSame(401, $this->endpoint('orchestrator', 'GET', $agent, token: 'incorrect')['status']);
         $this->assertSame(405, $this->endpoint('orchestrator', 'POST', $agent, payload: ['session' => 'next'])['status']);
+    }
+
+    public function testProjectManagerCannotSetTheGlobalOrchestrator(): void
+    {
+        // The orchestrator session is one per agent across every project, so only an admin sets it.
+        $manager = $this->member('manager', role: Role::PROJECT_MANAGER);
+        $agent = $this->agent('worker');
+        (new ParentSlotModel($this->container))->claim($this->project, $agent, 'current');
+
+        $this->assertStringNotContainsString('Make orchestrator', $this->fragment('presence', $manager));
+        $this->assertForbidden(fn () => $this->operator('makeOrchestrator', $manager, $agent, 'current'), 'orchestrator by a project manager');
+        $this->assertNull($this->endpoint('orchestrator', 'GET', $agent)['body']['session']);
+    }
+
+    public function testPresenceListsOnlySessionsSeenInThisProject(): void
+    {
+        $manager = $this->member('manager', role: Role::PROJECT_MANAGER);
+        $agent = $this->agent('worker');
+        $this->container['projectUserRoleModel']->addUser($this->otherProject, $agent, Role::PROJECT_MEMBER);
+        $slots = new ParentSlotModel($this->container);
+        $slots->claim($this->project, $agent, 'session-a1');
+        $this->assertSame('slot held', $slots->claim($this->project, $agent, 'session-a2')['error']);
+        $slots->claim($this->otherProject, $agent, 'session-b');
+        $slots->readInbox($agent, 'session-inbox');
+
+        $html = $this->fragment('presence');
+        $this->assertStringContainsString('session-a1', $html);
+        $this->assertStringContainsString('session-a2', $html);
+        $this->assertStringNotContainsString('session-b', $html);
+        $this->assertStringNotContainsString('session-inbox', $html);
+
+        foreach (['session-b', 'session-inbox'] as $session) {
+            $this->assertSame(400, $this->operator('switch', $manager, $agent, $session)['status'], $session);
+        }
+        $this->assertSame(200, $this->operator('switch', $manager, $agent, 'session-a2')['status']);
     }
 
     public function testOperatorActionsRejectAgentsMembersNonmembersAndForgedRequests(): void
@@ -217,9 +254,11 @@ class PanelControllerTest extends Base
         $slots->claim($this->project, $agent, 'old', $now - 3600);
         $slots->claim($this->project, $other, 'not-mine');
 
-        foreach (['switch', 'makePrimary', 'makeOrchestrator'] as $action) {
+        foreach (['switch', 'makePrimary'] as $action) {
             $this->assertSame(400, $this->operator($action, $manager, $agent, 'not-mine')['status']);
         }
+        $admin = (int) $this->container['userModel']->create(['username' => 'site-admin', 'role' => Role::APP_ADMIN]);
+        $this->assertSame(400, $this->operator('makeOrchestrator', $admin, $agent, 'not-mine')['status']);
         $claimed = $slots->claim($this->project, $agent, 'mine', $now);
         $this->assertSame('mine', $claimed['parent']['session']);
         $this->assertArrayNotHasKey('error', $claimed);
@@ -243,6 +282,17 @@ class PanelControllerTest extends Base
         $this->assertSame(['skills' => []], $this->skills($this->viewer, $other)['body']);
         $outsider = $this->member('outsider', $this->otherProject);
         $this->assertForbidden(fn () => $this->skills($outsider, $agent), 'autocomplete outside project');
+    }
+
+    public function testTeamListsOnlyAgentsWithAccessToThisProject(): void
+    {
+        $this->agent('worker');
+        $foreign = $this->member('foreign-agent', $this->otherProject);
+        $this->assertTrue((new AgentTable($this->container))->adopt($this->viewer, $foreign, 'codex'));
+
+        $html = $this->fragment('team');
+        $this->assertStringContainsString('worker', $html);
+        $this->assertStringNotContainsString('foreign-agent', $html);
     }
 
     public function testSkillReportRejectsNonArrayDecodedBodies(): void

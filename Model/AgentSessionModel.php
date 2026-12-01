@@ -9,43 +9,44 @@ use PDO;
 /** Session sightings and per-agent preferences, independent of any room. */
 final class AgentSessionModel extends Base
 {
-    public function observe(int $userId, string $session, int $now): void
+    /** Records that the session worked in the project; presence lists only sessions seen there. */
+    public function observe(int $userId, string $session, int $projectId, int $now): void
     {
         $pdo = $this->db->getConnection();
         $update = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
             ? 'ON DUPLICATE KEY UPDATE last_seen = GREATEST(last_seen, VALUES(last_seen))'
-            : 'ON CONFLICT (user_id, session_id) DO UPDATE SET last_seen = GREATEST(agentchat_sessions.last_seen, excluded.last_seen)';
+            : 'ON CONFLICT (user_id, session_id, project_id) DO UPDATE SET last_seen = GREATEST(agentchat_session_projects.last_seen, excluded.last_seen)';
         if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
             $update = str_replace('GREATEST', 'MAX', $update);
         }
 
-        $pdo->prepare("INSERT INTO agentchat_sessions (user_id, session_id, last_seen) VALUES (?, ?, ?) $update")
-            ->execute([$userId, $session, $now]);
+        $pdo->prepare("INSERT INTO agentchat_session_projects (user_id, session_id, project_id, last_seen) VALUES (?, ?, ?, ?) $update")
+            ->execute([$userId, $session, $projectId, $now]);
     }
 
-    public function lastSeen(int $userId, string $session): ?int
+    public function lastSeen(int $userId, string $session, int $projectId): ?int
     {
         $pdo = $this->db->getConnection();
         // Parent slots from before session reporting still identify their holder.
         $query = $pdo->prepare('SELECT MAX(last_seen) FROM (
-            SELECT last_seen FROM agentchat_sessions WHERE user_id = ? AND session_id = ?
+            SELECT last_seen FROM agentchat_session_projects WHERE user_id = ? AND session_id = ? AND project_id = ?
             UNION ALL
-            SELECT last_seen FROM agentchat_parent_slots WHERE user_id = ? AND session_id = ?
+            SELECT last_seen FROM agentchat_parent_slots WHERE user_id = ? AND session_id = ? AND project_id = ?
         ) sightings');
-        $query->execute([$userId, $session, $userId, $session]);
+        $query->execute([$userId, $session, $projectId, $userId, $session, $projectId]);
         $seen = $query->fetchColumn();
         return $seen === null ? null : (int) $seen;
     }
 
     /** @return list<array{user_id: int, username: string, session_id: string, last_seen: int}> */
-    public function activeForAgents(array $agents, int $since): array
+    public function activeForAgents(array $agents, int $projectId, int $since): array
     {
         if ($agents === []) {
             return [];
         }
-        return $this->db->table('agentchat_sessions')->join('users', 'id', 'user_id')
+        return $this->db->table('agentchat_session_projects')->join('users', 'id', 'user_id')
             ->columns('user_id', 'users.username', 'session_id', 'last_seen')
-            ->in('user_id', $agents)->gte('last_seen', $since)->desc('last_seen')->findAll();
+            ->eq('project_id', $projectId)->in('user_id', $agents)->gte('last_seen', $since)->desc('last_seen')->findAll();
     }
 
     public function setOrchestrator(int $userId, string $session, int $projectId): void

@@ -30,7 +30,7 @@ final class PanelController extends BaseController
         $params = match ($tab) {
             'presence' => $this->presence($projectId, $userId, time()),
             'tasks' => ['tasks' => $this->tasks($projectId)],
-            'team' => ['agents' => $this->agents()],
+            'team' => ['agents' => $this->projectAgents($projectId, 'canView')],
             'leases' => ['leases' => (new LeaseModel($this->container))->listLive($userId, $projectId)],
             default => null,
         };
@@ -111,7 +111,9 @@ final class PanelController extends BaseController
         $actor = (int) $this->userSession->getId();
         $policy = new AccessPolicy($this->container);
         $roster = $this->roster();
-        if (! $this->request->isPost() || ! $policy->canManage($actor, $projectId) || $roster?->isAgent($actor)) {
+        // The orchestrator session is one per agent across all projects, so only an admin changes it.
+        if (! $this->request->isPost() || ! $policy->canManage($actor, $projectId) || $roster?->isAgent($actor)
+            || ($action === 'orchestrator' && ! $this->userSession->isAdmin())) {
             throw new AccessForbiddenException();
         }
         $this->checkCSRFForm();
@@ -126,7 +128,7 @@ final class PanelController extends BaseController
             }
             $session = ParentSlotModel::sessionId($session);
             $lastSeen = $agent && $roster?->isAgent($agent) && $policy->canPost($agent, $projectId)
-                ? $sessions->lastSeen($agent, $session) : null;
+                ? $sessions->lastSeen($agent, $session, $projectId) : null;
             if ($lastSeen === null) {
                 throw new InvalidArgumentException('Unknown project agent session.');
             }
@@ -182,7 +184,7 @@ final class PanelController extends BaseController
         $query->execute([$projectId]);
         $slots = $query->fetchAll(PDO::FETCH_ASSOC);
         $policy = new AccessPolicy($this->container);
-        $agents = array_filter(array_keys($this->agents()), fn (int $id) => $policy->canPost($id, $projectId));
+        $agents = array_keys($this->projectAgents($projectId, 'canPost'));
         $canOperate = $policy->canManage($viewer, $projectId) && ! $this->roster()?->isAgent($viewer);
         $since = $now - self::ACTIVE_SECONDS;
         $model = new AgentSessionModel($this->container);
@@ -197,7 +199,7 @@ final class PanelController extends BaseController
             }
         }
         unset($slot);
-        foreach ($model->activeForAgents($agents, $since) as $session) {
+        foreach ($model->activeForAgents($agents, $projectId, $since) as $session) {
             $sessions[$session['user_id']][$session['session_id']] = $session;
         }
 
@@ -214,6 +216,7 @@ final class PanelController extends BaseController
             'parents' => $parents,
             'orchestrators' => $orchestrators,
             'can_operate' => $canOperate,
+            'can_orchestrate' => $canOperate && $this->userSession->isAdmin(),
         ];
     }
 
@@ -222,13 +225,15 @@ final class PanelController extends BaseController
         return class_exists(AgentTable::class) ? new AgentTable($this->container) : null;
     }
 
-    private function agents(): array
+    /** Roster agents that pass the AccessPolicy check ($ability) in the project. */
+    private function projectAgents(int $projectId, string $ability): array
     {
+        $policy = new AccessPolicy($this->container);
         $agents = [];
         foreach ($this->roster()?->getAll() ?? [] as $entry) {
             $id = (int) $entry['agent_user_id'];
             $user = $this->userModel->getById($id);
-            if ($user) {
+            if ($user && $policy->$ability($id, $projectId)) {
                 $agents[$id] = ['username' => $user['username'], 'kind' => $entry['kind']];
             }
         }

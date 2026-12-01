@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 7;
+const VERSION = 8;
 
 // utf8mb4 (not core's utf8) so chat text keeps emoji; opaque ids (client_msg_id, source, external_id)
 // use utf8mb4_bin so UNIQUE matches exactly, as on SQLite and Postgres. TEXT columns carry no DEFAULT.
@@ -195,4 +195,20 @@ function version_7($pdo)
     $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL,
         ADD CONSTRAINT agentchat_leases_project_fk FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
         ADD KEY agentchat_leases_holder_idx (user_id, released_at, expires_at)');
+}
+
+function version_8($pdo)
+{
+    // A session is shown in a project only after it worked there, so session ids never leak across projects.
+    $pdo->exec('CREATE TABLE IF NOT EXISTS agentchat_session_projects (
+        user_id INTEGER NOT NULL,
+        session_id VARBINARY(200) NOT NULL,
+        project_id INTEGER NOT NULL,
+        last_seen BIGINT NOT NULL,
+        PRIMARY KEY(user_id, session_id, project_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB CHARSET=utf8mb4');
+    $pdo->exec('CREATE INDEX agentchat_session_projects_seen_idx ON agentchat_session_projects(project_id, last_seen)');
+    $pdo->exec('DROP TABLE IF EXISTS agentchat_sessions');
 }

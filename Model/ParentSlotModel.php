@@ -29,7 +29,7 @@ final class ParentSlotModel extends Base
             $now ??= time();
             $slot = $this->slot($projectId, $userId);
             $username = (string) $this->userModel->getById($userId)['username'];
-            (new AgentSessionModel($this->container))->observe($userId, $session, $now);
+            (new AgentSessionModel($this->container))->observe($userId, $session, $projectId, $now);
             if ($slot !== null && $slot['session_id'] !== $session
                 && (int) $slot['last_seen'] > $now - self::FRESHNESS_SECONDS) {
                 return [['error' => 'slot held', 'parent' => [
@@ -149,9 +149,6 @@ final class ParentSlotModel extends Base
             $now ??= time();
             // The write locks the session's slots until delivery and acknowledgment finish.
             $this->touch($userId, $session, $now);
-            if ($session !== '') {
-                (new AgentSessionModel($this->container))->observe($userId, $session, $now);
-            }
             $projects = $this->db->table(self::TABLE)->eq('user_id', $userId)->eq('session_id', $session)
                 ->findAllByColumn('project_id');
             return (new InboxModel($this->container))->readInbox($userId, array_map('intval', $projects), $ack, $ifRing, $now);
