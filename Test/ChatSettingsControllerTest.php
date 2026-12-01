@@ -183,14 +183,18 @@ class ChatSettingsControllerTest extends Base
         $this->loginAs($this->manager);
         $this->settings()->setBotImages(false);
 
-        $out = $this->call('saveProject', ['project_id' => $this->project], ['bot_enabled' => '0', 'ask_role' => 'nobody', 'bot_images' => '1']);
+        $out = $this->call('saveProject', ['project_id' => $this->project], ['bot_enabled' => '0', 'ask_role' => 'a&b', 'bot_images' => '1']);
 
         $this->assertSame(400, $out['status']);
         $document = \Dom\HTMLDocument::createFromString($out['body'], LIBXML_NOERROR);
         $select = $document->querySelector('select[name="ask_role"]');
         $this->assertNotNull($select);
         $this->assertSame('true', $select->getAttribute('aria-invalid'));
-        $this->assertNotNull($select->querySelector('option[value="nobody"][selected]'));
+        $option = $select->querySelector('option[value="a&b"][selected]');
+        $this->assertNotNull($option);
+        $this->assertSame('Invalid selection (a&b)', $option->textContent);
+        $this->assertSame(1, substr_count($out['body'], '>Invalid selection (a&amp;b)</option>'));
+        $this->assertStringNotContainsString('a&amp;amp;b', $out['body']);
         $row = $select->closest('[data-slot="setting"]');
         $error = $row->querySelector('[data-part="error"]');
         $this->assertNotNull($error);

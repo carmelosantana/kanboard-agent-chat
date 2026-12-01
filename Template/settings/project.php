@@ -10,7 +10,7 @@ $askRoleError = $errors['ask_role'][0] ?? '';
 $askRoleAttributes = ['aria-describedby="ask_role-desc"'];
 if ($askRoleError !== '') {
     $askRoleAttributes = ['aria-invalid="true"', 'aria-describedby="ask_role-desc ask_role-error"'];
-    $askRoles = [$values['ask_role'] => t('Invalid selection (%s)', $values['ask_role'])] + $askRoles;
+    $askRoles = [$values['ask_role'] => e('Invalid selection (%s)', $values['ask_role'])] + $askRoles;
 }
 ?>
 
