@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 6;
+const VERSION = 7;
 
 // UNIQUE keys are named unique indexes (same names in every dialect) so a later version can drop them.
 function version_1($pdo)
@@ -170,4 +170,11 @@ function version_6($pdo)
         skills TEXT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )');
+}
+
+function version_7($pdo)
+{
+    // Leases belong to a project; rows from before v7 stay projectless (admins see and release them).
+    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NULL REFERENCES projects(id) ON DELETE CASCADE');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_leases_holder_idx ON agentchat_leases(user_id, released_at, expires_at)');
 }

@@ -1,7 +1,7 @@
 <?php
 namespace Kanboard\Plugin\AgentChat\Schema;
 
-const VERSION = 6;
+const VERSION = 7;
 
 // utf8mb4 (not core's utf8) so chat text keeps emoji; opaque ids (client_msg_id, source, external_id)
 // use utf8mb4_bin so UNIQUE matches exactly, as on SQLite and Postgres. TEXT columns carry no DEFAULT.
@@ -186,4 +186,12 @@ function version_6($pdo)
         skills MEDIUMTEXT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB CHARSET=utf8mb4');
+}
+
+function version_7($pdo)
+{
+    // Leases belong to a project; rows from before v7 stay projectless (admins see and release them).
+    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NULL,
+        ADD CONSTRAINT agentchat_leases_project_fk FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        ADD KEY agentchat_leases_holder_idx (user_id, released_at, expires_at)');
 }

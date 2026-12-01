@@ -213,7 +213,7 @@ try {
         throw new RuntimeException('Could not stage the lease-guard fixture');
     }
     $lease = contractTool('c', 'chat_write', [
-        'action' => 'reserve_paths', 'repo' => "$scratch/.git", 'paths' => ['locked'], 'reason' => 'hook contract',
+        'action' => 'reserve_paths', 'project_id' => $project, 'repo' => "$scratch/.git", 'paths' => ['locked'], 'reason' => 'hook contract',
     ])['lease']['id'];
     $guard = contractResult(contractHook('lease-guard.sh'));
     expectContract('lease-guard exits 1 and names the staged path, lease and holder on stderr',

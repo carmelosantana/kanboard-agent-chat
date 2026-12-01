@@ -31,7 +31,7 @@ final class PanelController extends BaseController
             'presence' => $this->presence($projectId, $userId, time()),
             'tasks' => ['tasks' => $this->tasks($projectId)],
             'team' => ['agents' => $this->agents()],
-            'leases' => ['leases' => (new LeaseModel($this->container))->listLive()],
+            'leases' => ['leases' => (new LeaseModel($this->container))->listLive($userId, $projectId)],
             default => null,
         };
         if ($params === null) {

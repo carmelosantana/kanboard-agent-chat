@@ -150,13 +150,14 @@ class SchemaTest extends Base
             foreach (array_keys(self::UNIQUE_INDEXES) as $index) {
                 $this->assertStringContainsString($index, $src, "$d: $index");
             }
-            $this->assertStringContainsString('const VERSION = 6;', $src, $d);
+            $this->assertStringContainsString('const VERSION = 7;', $src, $d);
             $this->assertStringContainsString('function version_1', $src, $d);
             $this->assertStringContainsString('function version_2', $src, $d);
             $this->assertStringContainsString('function version_3', $src, $d);
             $this->assertStringContainsString('function version_4', $src, $d);
             $this->assertStringContainsString('function version_5', $src, $d);
             $this->assertStringContainsString('function version_6', $src, $d);
+            $this->assertMatchesRegularExpression('/function version_7.*ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NULL/s', $src, $d);
             preg_match_all('/CREATE TABLE IF NOT EXISTS (agentchat_\w+) /', $src, $tables);
             $this->assertEqualsCanonicalizing(self::TABLES, $tables[1], $d);
         }

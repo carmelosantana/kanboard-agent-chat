@@ -110,10 +110,12 @@ class PanelControllerTest extends Base
         $holder = $this->member('holder');
         $leases = new LeaseModel($this->container);
         $now = time();
-        $live = $leases->reserve($holder, '/repo/.git', ['held.php'], 600, now: $now)['lease'];
-        $leases->reserve($holder, '/repo/.git', ['expired.php'], 60, now: $now - 60);
-        $released = $leases->reserve($holder, '/repo/.git', ['released.php'], now: $now)['lease'];
+        $live = $leases->reserve($holder, $this->project, '/repo/.git', ['held.php'], 600, now: $now)['lease'];
+        $leases->reserve($holder, $this->project, '/repo/.git', ['expired.php'], 60, now: $now - 60);
+        $released = $leases->reserve($holder, $this->project, '/repo/.git', ['released.php'], now: $now)['lease'];
         $leases->release($holder, $released['id'], $now);
+        $foreign = $this->member('foreign-holder', $this->otherProject);
+        $leases->reserve($foreign, $this->otherProject, '/repo/.git', ['foreign.php'], now: $now);
 
         $html = $this->fragment('leases');
         $this->assertStringContainsString('holder', $html);
@@ -121,6 +123,7 @@ class PanelControllerTest extends Base
         $this->assertStringContainsString(gmdate(DATE_ATOM, $live['expires_at']), $html);
         $this->assertStringNotContainsString('expired.php', $html);
         $this->assertStringNotContainsString('released.php', $html);
+        $this->assertStringNotContainsString('foreign.php', $html, 'the panel lists only this project\'s leases');
     }
 
     public function testNonMemberCannotReadPanels(): void

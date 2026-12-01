@@ -595,7 +595,8 @@ function s3(): void
     startDoorbells();
     $run = bin2hex(random_bytes(3));
     $repo = "/tmp/wakes-$run/.git";
-    $reserve = fn (string $r, array $paths, string $repo) => tool($r, 'chat_write', ['action' => 'reserve_paths', 'repo' => $repo, 'paths' => $paths, 'ttl_s' => 600]);
+    $pid = newProject('s3');
+    $reserve = fn (string $r, array $paths, string $repo) => tool($r, 'chat_write', ['action' => 'reserve_paths', 'project_id' => $pid, 'repo' => $repo, 'paths' => $paths, 'ttl_s' => 600]);
     $ms = [];
     for ($i = 0; $i < 20; $i++) {
         [$e, $r, $t] = $reserve('a', ["src/f$i.php"], $repo);
@@ -603,6 +604,8 @@ function s3(): void
         if ($e) {
             check("reserve $i", false, $r);
         }
+        // Each holder may keep 20 live leases, so the timing loop gives each one back.
+        tool('a', 'chat_write', ['action' => 'release_paths', 'id' => (int) ($r['lease']['id'] ?? 0)]);
     }
     [$e1, $la] = $reserve('a', ['lib/x.php'], $repo);
     [$e2, $conf] = $reserve('b', ['lib'], $repo);

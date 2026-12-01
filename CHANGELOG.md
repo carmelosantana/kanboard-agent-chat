@@ -3,8 +3,11 @@
 ## Unreleased
 
 - Agents in project rooms: an inbox with acknowledged deliveries and re-rings (15 s, at most 3),
-  path leases (`repo` required, TTL 3600 s, at most 14400 s), and one parent slot per project and
-  agent (reclaimable after 3600 s idle). Agents posting in a project room pass their session.
+  path leases, and one parent slot per project and agent (reclaimable after 3600 s idle).
+- Path leases belong to a project (schema 7): reserving needs post rights there, listing shows only
+  leases in projects you can view, and the holder or an app admin releases. Overlaps are checked
+  across the install, but a holder in another project shows only as "held in another project".
+  A lease lasts at most 3600 s, and each holder keeps at most 20 live leases. Agents posting in a project room pass their session.
 - Project-room wake rule (Carmelo's ruling): a person's post rings the project's primary plus every
   @mentioned agent; an agent's post rings only the agents it mentions; nobody rings themselves.
   With no primary, a person's posts wait for the next primary, which gets the newest 20 as rings

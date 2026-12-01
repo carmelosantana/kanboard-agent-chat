@@ -4,18 +4,28 @@ namespace Kanboard\Plugin\AgentChat\Model;
 
 use InvalidArgumentException;
 use Kanboard\Core\Base;
+use Kanboard\Core\Security\Role;
 use PDO;
 use RuntimeException;
 
-/** Advisory leases on paths in a caller-supplied Git common directory. */
+/**
+ * Advisory leases on paths in a caller-supplied Git common directory, each owned by a project.
+ *
+ * Reserving needs post rights in the project; listing shows only leases in projects the caller can
+ * view; the holder (while they can still view the project) or an app admin may release. Overlaps are
+ * checked across the whole install, since two projects can share a repo, but a holder in another
+ * project is reported only as "held in another project": never its agent, reason or paths.
+ */
 final class LeaseModel extends Base
 {
     public const TABLE = 'agentchat_leases';
     public const DEFAULT_TTL = 3600;
-    public const MAX_TTL = 14400;
+    public const MAX_TTL = 3600;
+    public const MAX_LIVE_PER_HOLDER = 20;
 
     public function reserve(
         int $userId,
+        int $projectId,
         string $repo,
         array $paths,
         int $ttl = self::DEFAULT_TTL,
@@ -34,13 +44,16 @@ final class LeaseModel extends Base
         }
 
         $paths = array_values(array_unique(array_map(self::normalizePath(...), $paths)));
+        if (! (new AccessPolicy($this->container))->canPost($userId, $projectId)) {
+            return ['error' => 'Access denied'];
+        }
         $pdo = $this->db->getConnection();
         $pdo->beginTransaction();
         try {
             // A write takes the lock before we read, even on SQLite or with an empty lease table.
             $pdo->exec('UPDATE agentchat_lease_lock SET id = 1 WHERE id = 1');
             $now ??= time();
-            $result = $this->reserveLocked($userId, $repo, $paths, min($ttl, self::MAX_TTL), $reason, $idempotencyKey, $now);
+            $result = $this->reserveLocked($userId, $projectId, $repo, $paths, min($ttl, self::MAX_TTL), $reason, $idempotencyKey, $now);
             $pdo->commit();
             return $result;
         } finally {
@@ -52,6 +65,7 @@ final class LeaseModel extends Base
 
     private function reserveLocked(
         int $userId,
+        int $projectId,
         string $repo,
         array $paths,
         int $ttl,
@@ -60,9 +74,12 @@ final class LeaseModel extends Base
         int $now
     ): array {
         $holders = [];
+        $heldElsewhere = false;
         $replayRow = null;
+        $mine = 0;
         foreach ($this->liveRows($now) as $row) {
             if ((int) $row['user_id'] === $userId) {
+                $mine++;
                 if ($idempotencyKey !== null && $row['idem_key'] === $idempotencyKey) {
                     // Live rows are ordered by ascending ID, so the last match is the newest.
                     $replayRow = $row;
@@ -72,24 +89,36 @@ final class LeaseModel extends Base
             if ($row['repo'] === $repo) {
                 $lease = self::formatLease($row);
                 if (self::overlaps($lease['paths'], $paths)) {
-                    $holders[] = $lease;
+                    if ($lease['project_id'] === $projectId) {
+                        $holders[] = $lease;
+                    } else {
+                        $heldElsewhere = true;
+                    }
                 }
             }
         }
         if ($replayRow !== null) {
             $lease = self::formatLease($replayRow);
             $samePaths = count($lease['paths']) === count($paths) && array_diff($lease['paths'], $paths) === [];
-            if ($lease['repo'] === $repo && $samePaths) {
+            if ($lease['repo'] === $repo && $lease['project_id'] === $projectId && $samePaths) {
                 return ['lease' => $lease, 'existing' => true];
             }
             return ['error' => 'idempotency_key already used for other paths', 'lease' => $lease];
         }
-        if ($holders !== []) {
-            return ['error' => 'leased by another agent', 'holders' => $holders];
+        if ($holders !== [] || $heldElsewhere) {
+            return [
+                'error' => $holders !== [] ? 'leased by another agent' : 'held in another project',
+                'holders' => $holders,
+                'held_elsewhere' => $heldElsewhere,
+            ];
+        }
+        if ($mine >= self::MAX_LIVE_PER_HOLDER) {
+            return ['error' => sprintf('lease limit reached: %d live leases; release one first', self::MAX_LIVE_PER_HOLDER)];
         }
 
         $row = [
             'user_id' => $userId,
+            'project_id' => $projectId,
             'repo' => $repo,
             'paths' => json_encode($paths, JSON_THROW_ON_ERROR),
             'reason' => $reason,
@@ -108,21 +137,55 @@ final class LeaseModel extends Base
     public function release(int $userId, int $id, ?int $now = null): array
     {
         $now ??= time();
-        $pdo = $this->db->getConnection();
-        $update = $pdo->prepare('UPDATE agentchat_leases SET released_at = ?
-            WHERE id = ? AND user_id = ? AND released_at IS NULL AND expires_at > ?');
-        $update->execute([$now, $id, $userId, $now]);
-        if ($update->rowCount() === 1) {
-            return ['released' => $id];
+        $row = $this->db->table(self::TABLE)->eq('id', $id)->isNull('released_at')->gt('expires_at', $now)->findOne();
+        $missing = ['error' => 'no such live lease'];
+        if (empty($row)) {
+            return $missing;
         }
 
-        $held = $this->db->table(self::TABLE)->eq('id', $id)->isNull('released_at')->gt('expires_at', $now)->exists();
-        return ['error' => $held ? 'held by another agent' : 'no such live lease'];
+        $admin = $this->isAdmin($userId);
+        $projectId = $row['project_id'] === null ? null : (int) $row['project_id'];
+        $holder = (int) $row['user_id'] === $userId;
+        // Outside the lease's project its existence is not revealed; a projectless legacy lease is its holder's.
+        $visible = $admin || ($projectId === null ? $holder : (new AccessPolicy($this->container))->canView($userId, $projectId));
+        if (! $visible) {
+            return $missing;
+        }
+        if (! $holder && ! $admin) {
+            return ['error' => 'held by another agent'];
+        }
+
+        $update = $this->db->getConnection()->prepare('UPDATE agentchat_leases SET released_at = ?
+            WHERE id = ? AND released_at IS NULL AND expires_at > ?');
+        $update->execute([$now, $id, $now]);
+        return $update->rowCount() === 1 ? ['released' => $id] : $missing;
     }
 
-    public function listLive(?int $now = null): array
+    /** Live leases in projects $userId can view (app admins: all, projectless legacy ones too), optionally in one project. */
+    public function listLive(int $userId, ?int $projectId = null, ?int $now = null): array
     {
-        return array_map(self::formatLease(...), $this->liveRows($now ?? time()));
+        $admin = $this->isAdmin($userId);
+        $policy = new AccessPolicy($this->container);
+        $canView = [];
+        $leases = [];
+        foreach ($this->liveRows($now ?? time()) as $row) {
+            $lease = self::formatLease($row);
+            $project = $lease['project_id'];
+            if ($projectId !== null && $project !== $projectId) {
+                continue;
+            }
+            if (! $admin && ($project === null || ! ($canView[$project] ??= $policy->canView($userId, $project)))) {
+                continue;
+            }
+            $leases[] = $lease;
+        }
+        return $leases;
+    }
+
+    private function isAdmin(int $userId): bool
+    {
+        $user = $this->userModel->getById($userId);
+        return ! empty($user) && (int) $user['is_active'] === 1 && $user['role'] === Role::APP_ADMIN;
     }
 
     private function liveRows(int $now): array
@@ -138,6 +201,7 @@ final class LeaseModel extends Base
     {
         return [
             'id' => (int) $row['id'],
+            'project_id' => $row['project_id'] === null ? null : (int) $row['project_id'],
             'agent' => $row['username'] ?? 'user:'.$row['user_id'],
             'paths' => json_decode($row['paths'], true, flags: JSON_THROW_ON_ERROR),
             'reason' => $row['reason'],
