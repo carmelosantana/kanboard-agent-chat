@@ -8,6 +8,10 @@
 - A session that slept past its hook's curl timeout no longer loses its wake. The doorbell keeps an
   acknowledged answer until the hook closes the connection, and when the hook closed it unread, it
   gives that answer to the session's next inbox read.
+- The doorbell's memory has a byte budget, `DOORBELL_ANSWER_BYTES` (32 MiB by default). It refuses
+  a larger Kanboard response, keeps at most one budget per session and two in total, and logs
+  what it drops; dropped messages stay readable on the board.
+- An inbox read started for one hook no longer answers a newer hook of the same session.
 
 ## 0.5.0 — 2026-12-01
 
