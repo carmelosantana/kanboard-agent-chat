@@ -95,7 +95,8 @@ from the SIGSTOP, and accepts a second post left unread for the next wake. Under
   acknowledged the batch on the board. A person's ask comes back as an open task; an agent's message is found only
   by paging `chat_read room`. The hook could use no curl `--max-time` once the doorbell has answered, or the
   doorbell could hold an answer until its client reads it.
-- **Ring mode drops guard-filtered messages it acknowledged.** When a wake has a delivery, `checkForWake` replaces the
+- **Ring mode may drop guard-filtered messages it acknowledged** (read in the code, not yet shown by a test). When a
+  wake has a delivery, `checkForWake` replaces the
   acknowledged batch with the guard-filtered one. The messages filtered out are neither returned nor deferred
   (`Doorbell.php`, the `$waiter['ring']` branch).
 - **SQLite lock errors on the scenario stack.** Under load, Kanboard core's `SessionHandler::write` raises "database
