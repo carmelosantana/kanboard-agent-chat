@@ -439,8 +439,8 @@ function testDoorbell(): void
             stillWaiting($waiter, 'acked chatter did not wake');
         }
         $inbox = answer(request($alice, '/inbox?ack=1&session=parent', auth('alice')), 200);
-        check(array_column($inbox['messages'], 'id') === range(1020, 1219), 'deferred inbox retains only the newest 200 messages');
-        check(str_contains(file_get_contents("$dir/alice.err"), 'dropped 20 deferred messages'), 'deferred overflow logs the drop count');
+        check(array_column($inbox['messages'], 'id') === range(1000, 1219), 'deferred acknowledged messages are all kept');
+        check(!str_contains(file_get_contents("$dir/alice.err"), 'deferred messages'), 'nothing deferred is dropped');
         fclose($waiter);
         $before = countReads($dir, 'alice');
         $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
@@ -478,6 +478,7 @@ function testDoorbell(): void
         testWaiterGeneration($dir, $alice, $stream, $message);
         testSessionSwitchKeepsAnswer($dir, $alice, $stream, $message);
         testSlotFlood($alice);
+        testOneAcknowledgingRead($dir, $alice, $message);
         testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
@@ -667,6 +668,25 @@ function testSessionSwitchKeepsAnswer(string $dir, string $alice, $stream, array
     file_put_contents("$dir/parent-time", (string) ($parentTime + 7202));
     $inbox = answer(request($alice, '/inbox?wait=1&ack=1&session=new-parent', auth('alice')), 200);
     check(count($inbox['messages']) === 250, 'the old session gets its whole batch back, got '.count($inbox['messages']));
+}
+
+function testOneAcknowledgingRead(string $dir, string $alice, array $message): void
+{
+    // Only one acknowledging board read runs per session; a second one at the same time is told to retry.
+    $once = array_replace($message, ['id' => 7000, 'from' => 'concurrent', 'body' => 'read once']);
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$once]] + EMPTY_INBOX));
+    @unlink("$dir/alice-read-started");
+    touch("$dir/alice-delay");
+    $first = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    $deadline = microtime(true) + 1;
+    while (!is_file("$dir/alice-read-started") && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    $second = answer(request($alice, '/inbox?ack=1&session=new-parent', auth('alice')), 503);
+    unlink("$dir/alice-delay");
+    check(($second['error'] ?? '') === 'another inbox read is in progress', 'the concurrent read is refused with a retryable error');
+    stream_set_timeout($first, 4);
+    check(array_column(answer($first, 200)['messages'], 'body') === ['read once'], 'the first read gets the message');
 }
 
 function testSlotFlood(string $alice): void

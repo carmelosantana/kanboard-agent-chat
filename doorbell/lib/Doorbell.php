@@ -10,7 +10,6 @@ final class Doorbell
     private const CLIENT_LIMIT = 64;
     private const PARENT_FRESHNESS_SECONDS = 3600;
     private const INBOX_FRESHNESS_SECONDS = 1800;
-    private const DEFERRED_LIMIT = 200;
     private const HOLD_SECONDS = 86400;
     private const HELD_LIMIT = 8;
     private const RETURNED_SESSIONS = 32;
@@ -34,6 +33,8 @@ final class Doorbell
     /** Acknowledged wake answers whose client closed without reading them, by session. */
     private array $returned = [];
     private bool $waking = false;
+    /** Sessions with an acknowledging board read in flight. One at a time keeps backpressure exact. */
+    private array $acking = [];
     private ?float $reminderAt = null;
     private float $reminderRetryAt = 0;
     private WakeGuard $guard;
@@ -272,9 +273,19 @@ final class Doorbell
             if ($ack && !$this->canAcknowledge($session) && $this->serveBacklog($id, $session)) {
                 return;
             }
+            if ($ack && isset($this->acking[$session])) {
+                $this->respond($id, 503, ['error' => 'another inbox read is in progress']);
+                return;
+            }
             $this->clients[$id]['pending'] = true;
             $socket = $this->clients[$id]['socket'];
+            if ($ack) {
+                $this->acking[$session] = true;
+            }
             $this->inbox($session, $ack, function (int $status, array $inbox) use ($id, $socket, $session, $ack): void {
+                if ($ack) {
+                    unset($this->acking[$session]);
+                }
                 if ($status === 200 && $session === $this->inboxSession) {
                     $this->remember($inbox, $ack);
                 }
@@ -555,15 +566,26 @@ final class Doorbell
 
         $session = $this->inboxSession;
         $ack = $client['ack'] ?? false;
+        if ($ack && isset($this->acking[$session])) {
+            // Another acknowledging read of this session is in flight; wake once it lands.
+            $this->checkInbox = true;
+            return;
+        }
         $knownRing = $this->pendingRing;
         // The read belongs to the waiter armed now. A newer waiter must not get its result.
         $origin = $client === null ? null : [$this->waiter, $client['socket']];
         $this->waking = true;
+        if ($ack) {
+            $this->acking[$session] = true;
+        }
         $this->refreshInbox = false;
         $this->checkInbox = false;
         $this->reminderAt = null;
         $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing, $reminderDue, $origin): void {
             $this->waking = false;
+            if ($ack) {
+                unset($this->acking[$session]);
+            }
             if ($session !== $this->inboxSession) {
                 if ($status === 200 && $ack && $this->hasDelivery($inbox)) {
                     // Acknowledged for a session that is no longer selected: kept whole for its next read.
@@ -657,14 +679,8 @@ final class Doorbell
     private function defer(string $session, array $inbox): void
     {
         if ($this->hasDelivery($inbox)) {
+            // Acknowledged items are never trimmed; canAcknowledge stops new reads once this session holds a budget.
             $batch = $this->withDeferred($session, $inbox, true);
-            foreach (['messages', 'reminders', 'notice'] as $kind) {
-                $dropped = count($batch[$kind]) - self::DEFERRED_LIMIT;
-                if ($dropped > 0) {
-                    fwrite(STDERR, "doorbell: dropped $dropped deferred $kind\n");
-                }
-                $batch[$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
-            }
             unset($this->deferred[$session]);
             $this->deferred[$session] = $batch;
             $this->boundKept($session);
