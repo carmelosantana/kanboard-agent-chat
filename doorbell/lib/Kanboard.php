@@ -9,7 +9,7 @@ use CurlHandle;
 final class Kanboard
 {
     /** Default byte budget for one answer: a Kanboard response, or one session's kept batch. */
-    public const ANSWER_BYTES = 32 << 20;
+    public const ANSWER_BYTES = 8 << 20;
 
     public function __construct(
         private readonly string $base,

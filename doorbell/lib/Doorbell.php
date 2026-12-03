@@ -75,7 +75,7 @@ final class Doorbell
         $this->syncOrchestrator();
 
         while (true) {
-            $read = count($this->clients) < self::CLIENT_LIMIT ? [$server] : [];
+            $read = [$server];
             $write = [];
             $now = self::now();
             $deadline = min($this->events->deadline(), $this->skills->deadline());
@@ -100,12 +100,16 @@ final class Doorbell
             foreach ($read as $socket) {
                 if ($socket === $server) {
                     $this->accept($server, $now);
-                } else {
+                } elseif (isset($this->clients[(int) $socket])) {
+                    // A client closed earlier in this round (evicted to make room) is skipped.
                     $this->read($socket, $now);
                 }
             }
             foreach ($write as $socket) {
                 $id = (int) $socket;
+                if (!isset($this->clients[$id]['response'])) {
+                    continue;
+                }
                 $sent = @fwrite($socket, $this->clients[$id]['response']);
                 if ($sent === false) {
                     $this->close($id, true);
@@ -155,7 +159,17 @@ final class Doorbell
 
     private function accept($server, float $now): void
     {
-        while (count($this->clients) < self::CLIENT_LIMIT && ($socket = @stream_socket_accept($server, 0)) !== false) {
+        while (($socket = @stream_socket_accept($server, 0)) !== false) {
+            if (count($this->clients) >= self::CLIENT_LIMIT) {
+                // Full: make room by closing the oldest connection that has not sent a whole request.
+                $idle = array_keys(array_filter($this->clients, fn (array $client, int $id): bool => $id !== $this->waiter
+                    && !isset($client['pending']) && !isset($client['response']) && !isset($client['held']), ARRAY_FILTER_USE_BOTH));
+                if ($idle === []) {
+                    fclose($socket);
+                    continue;
+                }
+                $this->close($idle[0]);
+            }
             stream_set_blocking($socket, false);
             $this->clients[(int) $socket] = ['socket' => $socket, 'input' => '', 'until' => $now + 5];
         }
@@ -461,9 +475,32 @@ final class Doorbell
     private function inbox(string $session, bool $ack, callable $complete): void
     {
         $this->board->tool('read_inbox', ['session' => $session, 'ack' => $ack],
-            static fn (int $status, array $data) => $complete(
-                $status, $status === 200 ? array_intersect_key($data, self::emptyInbox()) + self::emptyInbox() : $data
-            ));
+            static function (int $status, array $data) use ($complete): void {
+                $inbox = $status === 200 ? self::normalizeInbox($data) : null;
+                if ($status === 200 && $inbox === null) {
+                    fwrite(STDERR, "doorbell: Kanboard returned an inbox of the wrong shape\n");
+                    $complete(503, ['error' => 'Invalid Kanboard inbox']);
+                    return;
+                }
+                $complete($status, $inbox ?? $data);
+            });
+    }
+
+    /** The inbox's four lists, or null when Kanboard returned something else. */
+    private static function normalizeInbox(array $data): ?array
+    {
+        $inbox = array_intersect_key($data, self::emptyInbox()) + self::emptyInbox();
+        foreach ($inbox as $kind => $items) {
+            if (!is_array($items) || !array_is_list($items)) {
+                return null;
+            }
+            foreach ($items as $item) {
+                if ($kind === 'notice' ? !is_string($item) : !is_array($item)) {
+                    return null;
+                }
+            }
+        }
+        return $inbox;
     }
 
     private function selectInbox(string $session): void
@@ -501,8 +538,9 @@ final class Doorbell
         $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing, $reminderDue, $origin): void {
             $this->waking = false;
             if ($session !== $this->inboxSession) {
-                if ($status === 200 && $ack) {
-                    $this->defer($session, $inbox);
+                if ($status === 200 && $ack && $this->hasDelivery($inbox)) {
+                    // Acknowledged for a session that is no longer selected: kept whole for its next read.
+                    $this->keepReturned($session, $inbox);
                 }
                 return;
             }
@@ -646,7 +684,7 @@ final class Doorbell
         }
         $total = array_sum(array_column($sizes, 2));
         foreach ($sizes as [$store, $key, $size]) {
-            if ($total <= 2 * $this->answerBytes && count($this->returned) <= self::RETURNED_SESSIONS) {
+            if ($total <= 2 * $this->answerBytes && count($this->returned) + count($this->deferred) <= self::RETURNED_SESSIONS) {
                 break;
             }
             if ($key === $session) {
@@ -658,10 +696,17 @@ final class Doorbell
         }
     }
 
-    /** Track an acknowledged answer until its client closes, and return its hook form. */
+    /**
+     * Track an acknowledged answer until its client closes, and return its hook form. An answer
+     * larger than one budget is sent in parts: the rest is kept for the session's next read.
+     */
     private function hold(int $id, string $session, array $delivery): array
     {
-        $size = self::bytes($delivery);
+        [$delivery, $rest] = $this->splitToBudget($delivery);
+        if ($this->hasDelivery($rest)) {
+            $this->keepReturned($session, $rest);
+        }
+        $size = self::bytes($this->hookInbox($delivery, true));
         $held = array_filter($this->clients, static fn (array $client): bool => isset($client['held']));
         $heldBytes = array_sum(array_map(static fn (array $client): int => $client['held'][2], $held));
         foreach (array_keys($held) as $oldest) {
@@ -682,12 +727,37 @@ final class Doorbell
      * nothing is truncated; memory stays bounded by dropping the answers of the longest-idle other
      * sessions, which can still page them back with chat_read room.
      */
-    private function keepReturned(string $session, array $delivery): void
+    private function keepReturned(string $session, array $delivery, bool $older = false): void
     {
-        $batch = isset($this->returned[$session]) ? $this->merge($this->returned[$session], $delivery) : $delivery;
+        $kept = $this->returned[$session] ?? null;
+        // A held answer that comes back is older than anything kept for its session since.
+        $batch = $kept === null ? $delivery : ($older ? $this->merge($delivery, $kept) : $this->merge($kept, $delivery));
         unset($this->returned[$session]);
         $this->returned[$session] = $this->trimToBudget($batch, 'returned');
         $this->boundKept($session);
+    }
+
+    /** @return array{array, array} the oldest items that fit one budget in hook form, and the rest */
+    private function splitToBudget(array $batch): array
+    {
+        $now = ['messages' => [], 'reminders' => [], 'notice' => []] + $batch;
+        $rest = ['messages' => [], 'reminders' => [], 'open' => [], 'notice' => []];
+        $size = self::bytes($this->hookInbox($now, true));
+        $full = false;
+        foreach (['messages', 'reminders', 'notice'] as $kind) {
+            foreach ($batch[$kind] as $item) {
+                // A notice is printed twice in hook form: as itself and as a display message.
+                $cost = self::bytes([$item]) * ($kind === 'notice' ? 2 : 1) + 64;
+                if ($full || ($size + $cost > $this->answerBytes && $this->hasDelivery($now))) {
+                    $full = true;
+                    $rest[$kind][] = $item;
+                } else {
+                    $now[$kind][] = $item;
+                    $size += $cost;
+                }
+            }
+        }
+        return [$now, $rest];
     }
 
     private function takeReturned(string $session): array
@@ -755,7 +825,7 @@ final class Doorbell
     {
         if ($unread && isset($this->clients[$id]['held'])) {
             [$session, $delivery] = $this->clients[$id]['held'];
-            $this->keepReturned($session, $delivery);
+            $this->keepReturned($session, $delivery, older: true);
         }
         fclose($this->clients[$id]['socket']);
         unset($this->clients[$id]);

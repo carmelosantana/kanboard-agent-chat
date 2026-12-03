@@ -476,6 +476,8 @@ function testDoorbell(): void
         unlink("$dir/alice-orchestrator-offline");
         testLostAnswer($dir, $alice, $stream, $message);
         testWaiterGeneration($dir, $alice, $stream, $message);
+        testSessionSwitchKeepsAnswer($dir, $alice, $stream, $message);
+        testSlotFlood($alice);
         testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
@@ -581,10 +583,14 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     };
     $lostReads(3000);
     $lostReads(3100);
-    $socket = request($alice, $url, auth('alice'));
-    stream_set_timeout($socket, 10);
-    $kept = array_column(answer($socket, 200)['messages'], 'id');
-    check(end($kept) === 3199 && !in_array(3000, $kept, true) && strlen(json_encode($kept)) > 0,
+    // What is kept comes back in parts of at most one budget each.
+    $kept = [];
+    for ($part = 0; $part < 3; $part++) {
+        $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+        stream_set_timeout($socket, 10);
+        $kept = array_merge($kept, array_column(answer($socket, 200)['messages'], 'id'));
+    }
+    check(in_array(3199, $kept, true) && !in_array(3000, $kept, true) && $kept === array_values(array_unique($kept)),
         'one session\'s merged answers are trimmed to the budget, oldest first');
     check(str_contains(file_get_contents("$dir/alice.err"), 'over the answer budget'), 'trimming over the budget is logged');
 
@@ -635,6 +641,54 @@ function testWaiterGeneration(string $dir, string $alice, $stream, array $messag
     $inbox = answer(request($alice, '/inbox?ack=1&session=new-parent', auth('alice')), 200);
     check(in_array('acked for the first waiter', array_column($inbox['messages'], 'body'), true),
         'the acknowledged batch goes to the next acknowledging read');
+}
+
+function testSessionSwitchKeepsAnswer(string $dir, string $alice, $stream, array $message): void
+{
+    // A wake read in flight when another session takes over keeps its whole acknowledged batch for the old session.
+    $batch = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'switch', 'body' => "switch $id", 'ring' => false]), range(6000, 6249));
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => $batch] + EMPTY_INBOX));
+    @unlink("$dir/alice-read-started");
+    touch("$dir/alice-delay");
+    $old = request($alice, '/inbox?wait=5&ack=1&session=new-parent', auth('alice'));
+    stillWaiting($old, 'the old session is armed');
+    event($stream, 'epoch-401', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+    $deadline = microtime(true) + 1;
+    while (!is_file("$dir/alice-read-started") && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    check(is_file("$dir/alice-read-started"), 'the old session\'s read is in flight');
+    $parentTime = (int) file_get_contents("$dir/parent-time");
+    file_put_contents("$dir/parent-time", (string) ($parentTime + 3601));
+    $other = request($alice, '/inbox?wait=1&ack=1&session=switch-other', auth('alice'));
+    answer($old, 409);
+    stream_set_timeout($other, 4);
+    answer($other, 200);
+    unlink("$dir/alice-delay");
+    file_put_contents("$dir/parent-time", (string) ($parentTime + 7202));
+    $inbox = answer(request($alice, '/inbox?wait=1&ack=1&session=new-parent', auth('alice')), 200);
+    check(count($inbox['messages']) === 250, 'the old session gets its whole batch back, got '.count($inbox['messages']));
+}
+
+function testSlotFlood(string $alice): void
+{
+    // Idle connections that never send a request cannot keep an authenticated hook out.
+    $flood = [];
+    for ($i = 0; $i < 70; $i++) {
+        $socket = @stream_socket_client("tcp://$alice", $errno, $error, 0.2);
+        if (is_resource($socket)) {
+            $flood[] = $socket;
+        }
+    }
+    usleep(100000);
+    $started = microtime(true);
+    $socket = request($alice, '/healthz', auth('alice'));
+    stream_set_timeout($socket, 4);
+    answer($socket, 200);
+    check(microtime(true) - $started < 1, sprintf('a hook got in past 70 idle connections in %.1f s', microtime(true) - $started));
+    foreach ($flood as $socket) {
+        fclose($socket);
+    }
 }
 
 function testQueueNotices(string $dir, string $alice, $stream, array &$processes): void
