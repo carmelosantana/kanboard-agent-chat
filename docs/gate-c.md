@@ -1,7 +1,7 @@
 # Gate C: chat on the switch build (Kanboard #7472)
 
-**Status: not passed.** The wake target is missed, and the panel shots and Carmelo's sign-off are still to come. The
-s7 failure and the staging front are fixed; see the re-run below.
+**Status: not passed.** On the staging copy, the wake target is missed by 3–21 ms. Carmelo's sign-off on the panels is
+still to come. The orchestrator read and the lost answer are fixed in AgentChat 0.5.1; see the last section.
 
 Run 2026-12-03 with `bash scripts/staging-gate.sh --gate C` from McpServer `feat/mcp-switch`, against AgentChat 0.5.0
 (c9a38c4, schema 8), McpServer `feat/mcp-switch` (0.4.0) and Realtime 0.1.0.
@@ -107,3 +107,76 @@ from the SIGSTOP, and accepts a second post left unread for the next wake. Under
 
 - **The 100 ms wake target**: Carmelo's ruling on the per-wake orchestrator read.
 - **Panel shots** on staging with `kanboard:e2e`, and **Carmelo's sign-off** in the #7472 comments.
+
+## AgentChat 0.5.1 on a fresh staging copy, 2026-12-03
+
+Carmelo's rulings on #7472:
+- Cut the per-wake orchestrator read.
+- Fix the lost answer before the switch.
+- Shoot the panels on staging.
+- Delete the raw copy, and take a fresh one for each re-run.
+
+The run used a fresh scrubbed copy of kb-suite (integrity ok; 86 users, 34 projects, 1,178 tasks), which was deleted
+after the run.
+
+### What changed
+
+- **One request per wake** (e3a982b). A hint now reads the inbox first. The doorbell checks the board's orchestrator
+  selection only after the wake is answered. If the board moved both the selection and the parent slot, the old
+  session's read finds nothing to acknowledge. The selection read then supersedes its hook, and the new session's arm
+  delivers.
+- **No lost answers** (55bed1b, ef2f532, 3859ed0). The doorbell keeps an acknowledged answer, waiting for the client to
+  close the connection. It half-closes the connection, so clients that read until EOF still finish. If the client closes
+  with the answer unread (a TCP reset), or the write times out, the doorbell gives the whole answer to the session's next
+  acknowledging read. That covers a hook armed with `wait`, and a plain read.
+  - At most 8 answers are held at once. When a ninth arrives, the oldest is returned to its session instead of
+    dropped, so its client may see it twice.
+  - Returned answers are kept whole. When they pass 32 sessions or 64 MiB, the doorbell drops the longest-idle other
+    session's answers and logs it. Those messages stay readable through `chat_read room`.
+
+### Results
+
+| Check | Scenario stack | Staging, 55bed1b + fixes (mixed run) | Staging, release commit 508988c |
+|---|---|---|---|
+| s1 wake, Claude-shaped | **PASS** p50 96 ms (doorbell 59) | FAIL p50 107 ms (doorbell 71) | FAIL p50 111 ms (doorbell 81) |
+| s1 wake, Codex-shaped | **PASS** p50 85 ms (doorbell 59) | FAIL p50 103 ms (doorbell 77) | FAIL p50 121 ms (doorbell 76) |
+| s2–s6 | — | PASS (s5: 0 requests; s6 stall max 32 ms) | PASS (s5: 0 requests; s6 stall max 32 ms) |
+| s7 | PASS at S7_SECONDS 60, 70 and 90 | PASS | PASS |
+| Hook contract | — | PASS | PASS |
+
+Before this change, staging measured 133 and 134 ms. The rest of the staging miss is `send_message` itself: 45–50 ms
+on the staging copy behind the front, against 22–26 ms on the scenario stack. After the send returns, the wake takes
+58–68 ms on both. The release-commit run was also slower because the host was loaded (load average 4.7).
+
+At S7_SECONDS=70, s7a used to lose `LOST` on every run. It now delivers both messages at 70 s and 90 s, and s7b
+redelivers to the next doorbell after the kill.
+
+### Tests and review
+
+- **Tests** on the release tree (508988c):
+  - AgentChat unit suite: 440 tests OK.
+  - Schema smoke: MariaDB and Postgres pass. The full AgentChat suite does not run on real databases yet.
+  - Doorbell suite: passed 8 of 8 traced runs. One earlier untraced run failed once with an unexpected 409 that did
+    not come back.
+  - The new doorbell tests failed before each fix.
+- **codex-security**: Sol 5.6 was requested with Daybreak Blue; the log confirms `gpt-5.6-sol`, and the request raised
+  no access error.
+  - 55bed1b: two highs and two mediums, all fixed in ef2f532.
+  - ef2f532: blocked on one new high (a 200-item cap truncated batches), fixed in 3859ed0.
+  - 508988c: **pass with follow-ups**:
+    - The 64 MiB budget does not bound one session's own merged answers.
+    - Waiter generations within a session can mix (pre-existing).
+    - Telling a read answer from an unread one relies on a reset versus a clean close.
+
+### Panels
+
+Shot on the staging copy as the staging-only admin and as a non-admin project manager (`Test/e2e/gate-c-panels.mjs`).
+The shots and captions are in the session notes (`mcp-gate-c-panels.md`), outside the repo. Two things seen in them:
+- Dark mode leaves the room page light, and message text is unreadable on it.
+- Tasks shows no re-ring time.
+
+### Still to do
+
+- **Carmelo's sign-off** on the panels, in the #7472 comments.
+- **The staging wake target**: decide whether a 3–21 ms miss caused by `send_message`'s cost on staging is acceptable,
+  or set a target for after the send returns.
