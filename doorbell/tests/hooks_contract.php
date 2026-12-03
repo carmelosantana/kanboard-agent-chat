@@ -79,7 +79,7 @@ $project = null;
 $lease = null;
 $exit = 0;
 try {
-    if (!isset($C['users']['b']['token']) || !is_file("$W/logs/access.log")) {
+    if (!isset($C['users']['b']['token']) || !is_file("$LOGS/access.log")) {
         throw new RuntimeException("No disposable scenario stack at $W. Run php doorbell/tests/scenarios.php up first.");
     }
     if (!mkdir($scratch, 0700)) {
