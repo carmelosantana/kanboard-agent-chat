@@ -180,3 +180,47 @@ The shots and captions are in the session notes (`mcp-gate-c-panels.md`), outsid
 - **Carmelo's sign-off** on the panels, in the #7472 comments.
 - **The staging wake target**: decide whether a 3–21 ms miss caused by `send_message`'s cost on staging is acceptable,
   or set a target for after the send returns.
+
+## Release commit 267104c, 2026-12-03
+
+### Staging wake target accepted
+
+Carmelo accepted the staging wake time "for now" on 2026-12-03, with laptop tests later. The numbers:
+- Scenario stack: s1 passes at p50 96 ms (Claude-shaped hook) and 85 ms (Codex-shaped hook).
+- Staging copy: s1 misses at 111 and 121 ms on 508988c, and 115 and 119 ms on 267104c. The cause is `send_message`'s
+  cost on staging (p50 48–50 ms). After the send returns, the wake takes 63 and 72 ms; the doorbell's bare long-poll
+  answers in 78 and 84 ms.
+
+### Gate C on a fresh staging copy
+
+Copy of kb-suite taken, checked (`integrity_check` ok), scrubbed by `staging-up.sh`, then removed with `-shm`/`-wal`
+after `staging-down.sh`.
+
+| Check | Result |
+|---|---|
+| s1 wake | miss, accepted (above) |
+| s2, s3, s4, s5, s7 | pass |
+| s6 stopped (60 s) | pass: every post landed once, each woke once |
+| s6 hung (30 s) | the check fails, but the doorbell lost and repeated nothing. `postRetry` resends every 5 s with no idempotency key, so all three attempts queued while the board was paused and Kanboard stored M2 and M3 three times each (counted on the copy: 3 rows each in the hung project, 1 each in the stopped one). The hook woke once per stored message. The check counts wakes per body, not per stored message. |
+| hook contract | pass |
+
+### Security gate
+
+- codex-security, nine rounds in all; the last four:
+  - 91ffd61: the deferred list's 200-item cap and concurrent acknowledging reads. Fixed in 5bbaabb.
+  - 5bbaabb: an acknowledging response aborted over the budget, and held answers left out of the budget. Fixed in
+    9913e72 and 267104c.
+  - 267104c: one item remains. Like the board-bounded size of acknowledging reads, it is rated Low with evidence and
+    recorded as a residual. Carmelo chose receiving acknowledging reads whole over losing them on 2026-12-03.
+- Built-in security review: no findings.
+- Pentest: 30 of 30 cases pass on 267104c. An adversarial pass found nothing that worked. The document is in the
+  session notes, outside the repo.
+- On the release tree: unit suite 440 tests OK; schema smoke passes on MariaDB and Postgres; doorbell suite clean
+  in 3 of 3 runs.
+
+### Follow-ups
+
+- s6 should count wakes per stored message, or `postRetry` should send an idempotency key.
+- `send_message` has no idempotency key, so an agent that retries a timed-out send posts twice.
+- A board-side `read_inbox` limit, or acknowledgement by ID, so the doorbell can bound an acknowledging read without
+  losing it.
