@@ -530,6 +530,18 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     $inbox = answer(request($alice, $url, auth('alice')), 200);
     check(array_column($inbox['messages'], 'body') === ['plain read lost'], 'a reset plain read is redelivered on the next arm');
 
+    // The board acknowledges up to 200 messages per project, so a session with two projects can get more.
+    $many = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'body' => "batch $id"]), range(2000, 2249));
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => $many] + EMPTY_INBOX));
+    $reader = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    $read = [$reader];
+    check(stream_select($read, $write, $except, 2) === 1, 'the 250-message read was answered');
+    usleep(50000);
+    fclose($reader);
+    usleep(50000);
+    $inbox = answer(request($alice, $url, auth('alice')), 200);
+    check(count($inbox['messages']) === 250, 'a returned answer is never truncated');
+
     // A client that stops draining a large answer: the write times out and the answer is kept.
     $big = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'bulk', 'body' => str_repeat('x', 131072)." $id"]), range(1500, 1649));
     file_put_contents("$dir/alice-inbox", json_encode(['messages' => $big] + EMPTY_INBOX));

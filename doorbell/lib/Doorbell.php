@@ -13,7 +13,8 @@ final class Doorbell
     private const DEFERRED_LIMIT = 200;
     private const HOLD_SECONDS = 86400;
     private const HELD_LIMIT = 8;
-    private const RETURNED_SESSIONS = 8;
+    private const RETURNED_SESSIONS = 32;
+    private const RETURNED_BYTES = 64 << 20;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -598,22 +599,22 @@ final class Doorbell
         return $this->hookInbox($delivery, true);
     }
 
+    /**
+     * Keep a whole acknowledged answer for its session. The board has marked every item read, so
+     * nothing is truncated; memory stays bounded by dropping the answers of the longest-idle other
+     * sessions, which can still page them back with chat_read room.
+     */
     private function keepReturned(string $session, array $delivery): void
     {
         $batch = isset($this->returned[$session]) ? $this->merge($this->returned[$session], $delivery) : $delivery;
         unset($this->returned[$session]);
-        foreach (['messages', 'reminders', 'notice'] as $kind) {
-            $dropped = count($batch[$kind]) - self::DEFERRED_LIMIT;
-            if ($dropped > 0) {
-                fwrite(STDERR, "doorbell: dropped $dropped returned $kind\n");
-                $batch[$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
-            }
-        }
         $this->returned[$session] = $batch;
-        while (count($this->returned) > self::RETURNED_SESSIONS) {
+        $bytes = array_map(static fn (array $kept): int => strlen(json_encode($kept, JSON_INVALID_UTF8_SUBSTITUTE)), $this->returned);
+        while (count($this->returned) > 1
+            && (count($this->returned) > self::RETURNED_SESSIONS || array_sum($bytes) > self::RETURNED_BYTES)) {
             $oldest = array_key_first($this->returned);
             fwrite(STDERR, "doorbell: dropped the returned answer of an idle session\n");
-            unset($this->returned[$oldest]);
+            unset($this->returned[$oldest], $bytes[$oldest]);
         }
     }
 
