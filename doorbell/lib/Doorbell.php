@@ -11,6 +11,8 @@ final class Doorbell
     private const PARENT_FRESHNESS_SECONDS = 3600;
     private const INBOX_FRESHNESS_SECONDS = 1800;
     private const DEFERRED_LIMIT = 200;
+    private const HOLD_SECONDS = 86400;
+    private const HELD_LIMIT = 8;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -28,6 +30,8 @@ final class Doorbell
     private bool $pendingDelivery = false;
     private bool $pendingRing = false;
     private array $deferred = [];
+    /** Acknowledged wake answers whose client closed without reading them, by session. */
+    private array $returned = [];
     private bool $waking = false;
     private ?float $reminderAt = null;
     private float $reminderRetryAt = 0;
@@ -101,8 +105,16 @@ final class Doorbell
             foreach ($write as $socket) {
                 $id = (int) $socket;
                 $sent = @fwrite($socket, $this->clients[$id]['response']);
-                if ($sent === false || $sent === strlen($this->clients[$id]['response'])) {
-                    $this->close($id);
+                if ($sent === false) {
+                    $this->close($id, true);
+                } elseif ($sent === strlen($this->clients[$id]['response'])) {
+                    if (isset($this->clients[$id]['held'])) {
+                        // Keep the socket until the client closes it, to learn whether it read the answer.
+                        unset($this->clients[$id]['response']);
+                        $this->clients[$id]['until'] = $now + self::HOLD_SECONDS;
+                    } else {
+                        $this->close($id);
+                    }
                 } elseif ($sent > 0) {
                     $this->clients[$id]['response'] = substr($this->clients[$id]['response'], $sent);
                 }
@@ -149,7 +161,11 @@ final class Doorbell
         $id = (int) $socket;
         $bytes = @fread($socket, self::REQUEST_LIMIT);
         if ($bytes === false || feof($socket)) {
-            $this->close($id);
+            // A reset means the client closed with the answer still unread (its curl gave up).
+            $this->close($id, $bytes === false);
+            return;
+        }
+        if (isset($this->clients[$id]['held'])) {
             return;
         }
         if ($id === $this->waiter || isset($this->clients[$id]['pending'])) {
@@ -218,6 +234,10 @@ final class Doorbell
                 }
                 $this->supersede();
                 $this->selectInbox($session);
+                if ($ack && isset($this->returned[$session])) {
+                    $this->respond($id, 200, $this->hold($id, $session, $this->takeReturned($session)));
+                    return;
+                }
                 if ($this->lastInboxRead === null || $this->inboxTime() - $this->lastInboxRead >= self::INBOX_FRESHNESS_SECONDS) {
                     $this->checkInbox = true;
                     if ($this->lastInboxRead !== null && !$this->syncingOrchestrator) {
@@ -235,6 +255,9 @@ final class Doorbell
             $this->inbox($session, $ack, function (int $status, array $inbox) use ($id, $socket, $session, $ack): void {
                 if ($status === 200 && $session === $this->inboxSession) {
                     $this->remember($inbox, $ack);
+                }
+                if ($status === 200 && $ack && isset($this->returned[$session])) {
+                    $inbox = $this->merge($this->takeReturned($session), $inbox);
                 }
                 if (($this->clients[$id]['socket'] ?? null) === $socket) {
                     $this->respond($id, $status, $status === 200
@@ -516,7 +539,7 @@ final class Doorbell
             }
             if ($this->hasDelivery($inbox)) {
                 $delivery = $waiter['ring'] ? $inbox : $this->withDeferred($session, $inbox, $ack);
-                $this->respond($id, 200, $this->hookInbox($delivery, $ack));
+                $this->respond($id, 200, $ack ? $this->hold($id, $session, $delivery) : $this->hookInbox($delivery, false));
             }
         });
     }
@@ -557,6 +580,32 @@ final class Doorbell
                 $this->deferred[$session][$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
             }
         }
+    }
+
+    /** Track an acknowledged answer until its client closes, and return its hook form. */
+    private function hold(int $id, string $session, array $delivery): array
+    {
+        $held = array_keys(array_filter($this->clients, static fn (array $client): bool => isset($client['held'])));
+        if (count($held) >= self::HELD_LIMIT) {
+            $this->close($held[0]);
+        }
+        $this->clients[$id]['held'] = [$session, $delivery];
+        return $this->hookInbox($delivery, true);
+    }
+
+    private function takeReturned(string $session): array
+    {
+        $batch = $this->returned[$session];
+        unset($this->returned[$session]);
+        return $batch;
+    }
+
+    private function merge(array $first, array $second): array
+    {
+        foreach (['messages', 'reminders', 'notice'] as $kind) {
+            $second[$kind] = array_merge($first[$kind], $second[$kind]);
+        }
+        return $second;
     }
 
     private function withDeferred(string $session, array $inbox, bool $ack): array
@@ -605,8 +654,13 @@ final class Doorbell
         }
     }
 
-    private function close(int $id): void
+    private function close(int $id, bool $unread = false): void
     {
+        if ($unread && isset($this->clients[$id]['held'])) {
+            [$session, $delivery] = $this->clients[$id]['held'];
+            $this->returned[$session] = isset($this->returned[$session])
+                ? $this->merge($this->returned[$session], $delivery) : $delivery;
+        }
         fclose($this->clients[$id]['socket']);
         unset($this->clients[$id]);
         if ($this->waiter === $id) {

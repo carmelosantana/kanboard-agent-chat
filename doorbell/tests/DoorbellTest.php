@@ -470,6 +470,7 @@ function testDoorbell(): void
         check(countReads($dir, 'alice') === $before + 1, 'failed lookup still uses one inbox read');
 
         unlink("$dir/alice-orchestrator-offline");
+        testLostAnswer($dir, $alice, $stream, $message);
         testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
@@ -493,6 +494,41 @@ function testDoorbell(): void
         }
         rmdir($dir);
     }
+}
+
+function testLostAnswer(string $dir, string $alice, $stream, array $message): void
+{
+    $url = '/inbox?wait=5&ring=1&ack=1&session=new-parent';
+    $hint = ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1'];
+    // A hook whose curl gave up while the session slept closes with the answer unread.
+    $lost = array_replace($message, ['id' => 1400, 'body' => 'answer the sleeper missed']);
+    $waiter = request($alice, $url, auth('alice'));
+    stillWaiting($waiter, 'waiter armed before the lost answer');
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$lost]] + EMPTY_INBOX));
+    $before = countReads($dir, 'alice');
+    event($stream, 'epoch-201', 'rang', $hint);
+    awaitReads($dir, 'alice', $before, 1);
+    $read = [$waiter];
+    $write = $except = null;
+    check(stream_select($read, $write, $except, 1) === 1, 'the doorbell answered the armed waiter');
+    usleep(50000);
+    fclose($waiter);
+    usleep(50000);
+    $inbox = answer(request($alice, $url, auth('alice')), 200);
+    check(array_column($inbox['messages'], 'body') === ['answer the sleeper missed'], 'the next arm gets the answer its client never read');
+    check(countReads($dir, 'alice') === $before + 1, 'the redelivery made no board read');
+
+    // A hook that read its answer gets it once.
+    $read = array_replace($message, ['id' => 1401, 'body' => 'answer read in time']);
+    $waiter = request($alice, $url, auth('alice'));
+    stillWaiting($waiter, 'waiter armed before the read answer');
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$read]] + EMPTY_INBOX));
+    event($stream, 'epoch-202', 'rang', $hint);
+    check(array_column(answer($waiter, 200)['messages'], 'body') === ['answer read in time'], 'the waiter read its answer');
+    usleep(50000);
+    $waiter = request($alice, $url, auth('alice'));
+    stillWaiting($waiter, 'a read answer is not delivered again');
+    fclose($waiter);
 }
 
 function testQueueNotices(string $dir, string $alice, $stream, array &$processes): void

@@ -20,8 +20,8 @@ declare(strict_types=1);
  *
  * Environment: SCENARIO_PORT (8196), SCENARIO_WORK (work dir, default under the system temp dir),
  * JOIST_SRC (~/Projects/Kanboard/floorboard-proto-events/joist), CHAT_HOOKS (~/MCP/kanboard-mcp/chat/hooks),
- * S1_N (20 wakes per session), S5_SECONDS (600), S6_SECONDS (60), S7_SECONDS (60; keep it under the s7 hook's
- * curl --max-time of 65 s, past which the sleeping session loses the answer).
+ * S1_N (20 wakes per session), S5_SECONDS (600), S6_SECONDS (60), S7_SECONDS (60; past the hook's curl --max-time
+ * of 65 s the doorbell redelivers the answer the sleeping session's curl dropped).
  * Attaching to an existing stack with the same split (the McpServer staging copy, scripts/staging-up.sh):
  * SCENARIO_ATTACH (its base URL), SCENARIO_KANBOARD (the Kanboard container, which s6 stops and pauses),
  * SCENARIO_DB (its SQLite path inside that container) and SCENARIO_LOGS (the directory of the front's access.log,
