@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 const EMPTY_INBOX = ['messages' => [], 'reminders' => [], 'open' => []];
+// The tests run the doorbell with an 8 MiB answer budget, so the byte limits are reachable.
+const ANSWER_BYTES = 8 << 20;
 
 function check(bool $condition, string $description): void
 {
@@ -100,11 +102,12 @@ if (PHP_SAPI === 'cli' && isset($argv[1]) && $argv[1] === 'clock-fixture') {
         require __DIR__."/../lib/$class.php";
     }
     $curl = new AgentChat\Doorbell\CurlLoop();
-    $api = new AgentChat\Doorbell\Kanboard("http://$board", auth('alice'), $curl);
+    $api = new AgentChat\Doorbell\Kanboard("http://$board", auth('alice'), $curl, (int) getenv('DOORBELL_ANSWER_BYTES'));
     $events = new AgentChat\Doorbell\EventStream($api, "http://$hub/v1/events", $curl);
     $clock = static fn (): float => hrtime(true) / 1e9 + (int) file_get_contents("$dir/clock-offset");
     $parentClock = static fn (): int => (int) file_get_contents("$dir/parent-time");
-    $doorbell = new AgentChat\Doorbell\Doorbell($api, $events, $curl, auth('alice'), "$dir/alice-state/orchestrator", 'alice', $clock, $parentClock);
+    $doorbell = new AgentChat\Doorbell\Doorbell($api, $events, $curl, auth('alice'), "$dir/alice-state/orchestrator", 'alice', $clock, $parentClock,
+        (int) getenv('DOORBELL_ANSWER_BYTES'));
     $doorbell->serve(stream_socket_server("tcp://$address"));
 }
 
@@ -262,6 +265,7 @@ function testDoorbell(): void
                 'HOME' => $dir,
                 'STATE_DIRECTORY' => "$dir/$user-state", 'DOORBELL_AGENT' => $user, 'DOORBELL_TOKEN_FILE' => "$dir/$user", 'DOORBELL_KANBOARD' => "http://$board",
                 'DOORBELL_STREAM_URL' => "http://$hubUrl/v1/events", 'DOORBELL_HOST' => $host, 'DOORBELL_PORT' => $localPort,
+                'DOORBELL_ANSWER_BYTES' => (string) ANSWER_BYTES,
             ]);
             $streams[$user] = sseClient($hub, $user);
             $doorbells[$user] = $processes[array_key_last($processes)];
@@ -471,6 +475,7 @@ function testDoorbell(): void
 
         unlink("$dir/alice-orchestrator-offline");
         testLostAnswer($dir, $alice, $stream, $message);
+        testWaiterGeneration($dir, $alice, $stream, $message);
         testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
@@ -543,7 +548,7 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     check(count($inbox['messages']) === 250, 'a returned answer is never truncated');
 
     // A client that stops draining a large answer: the write times out and the answer is kept.
-    $big = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'bulk', 'body' => str_repeat('x', 131072)." $id"]), range(1500, 1649));
+    $big = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'bulk', 'body' => str_repeat('x', 40000)." $id"]), range(1500, 1649));
     file_put_contents("$dir/alice-inbox", json_encode(['messages' => $big] + EMPTY_INBOX));
     // A 4 KB receive window: the doorbell cannot finish the write, so its 5 s write timeout fires.
     [$host, $port] = explode(':', $alice);
@@ -562,6 +567,36 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     check(microtime(true) - $started < 5, 'a held answer ends at EOF, so a client reading to the end does not wait');
     check(count($inbox['messages']) === 150, 'an answer whose write timed out is redelivered whole');
 
+    // Two unread answers for one session merge, but the session keeps at most the answer budget: the newest items.
+    $lostReads = static function (int $first) use ($alice, $dir, $message): void {
+        $batch = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'body' => str_repeat('y', 50000)." $id"]), range($first, $first + 99));
+        file_put_contents("$dir/alice-inbox", json_encode(['messages' => $batch] + EMPTY_INBOX));
+        $reader = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+        $read = [$reader];
+        $write = $except = null;
+        check(stream_select($read, $write, $except, 5) === 1, 'the large plain read was answered');
+        usleep(100000);
+        fclose($reader);
+        usleep(100000);
+    };
+    $lostReads(3000);
+    $lostReads(3100);
+    $socket = request($alice, $url, auth('alice'));
+    stream_set_timeout($socket, 10);
+    $kept = array_column(answer($socket, 200)['messages'], 'id');
+    check(end($kept) === 3199 && !in_array(3000, $kept, true) && strlen(json_encode($kept)) > 0,
+        'one session\'s merged answers are trimmed to the budget, oldest first');
+    check(str_contains(file_get_contents("$dir/alice.err"), 'over the answer budget'), 'trimming over the budget is logged');
+
+    // A Kanboard response larger than the budget is refused, not buffered.
+    $huge = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'body' => str_repeat('z', 100000)." $id"]), range(4000, 4099));
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => $huge] + EMPTY_INBOX));
+    $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    stream_set_timeout($socket, 10);
+    answer($socket, 503);
+    check(str_contains(file_get_contents("$dir/alice.err"), 'Kanboard response over the answer budget'), 'an oversized Kanboard response is logged');
+    unlink("$dir/alice-inbox");
+
     // A hook that read its answer gets it once.
     $read = array_replace($message, ['id' => 1401, 'body' => 'answer read in time']);
     $waiter = request($alice, $url, auth('alice'));
@@ -573,6 +608,33 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     $waiter = request($alice, $url, auth('alice'));
     stillWaiting($waiter, 'a read answer is not delivered again');
     fclose($waiter);
+}
+
+function testWaiterGeneration(string $dir, string $alice, $stream, array $message): void
+{
+    // An acknowledging read started for one waiter must not answer a newer peek-only waiter.
+    $acked = array_replace($message, ['id' => 5000, 'from' => 'generation', 'body' => 'acked for the first waiter']);
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$acked]] + EMPTY_INBOX));
+    @unlink("$dir/alice-read-started");
+    touch("$dir/alice-delay");
+    $first = request($alice, '/inbox?wait=5&ring=1&ack=1&session=new-parent', auth('alice'));
+    stillWaiting($first, 'first waiter armed');
+    event($stream, 'epoch-301', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
+    $deadline = microtime(true) + 1;
+    while (!is_file("$dir/alice-read-started") && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    check(is_file("$dir/alice-read-started"), 'the first waiter\'s acknowledging read is in flight');
+    $peek = request($alice, '/inbox?wait=2&ring=1&session=new-parent', auth('alice'));
+    answer($first, 409);
+    stream_set_timeout($peek, 4);
+    $seen = answer($peek, 200);
+    unlink("$dir/alice-delay");
+    check(!in_array('acked for the first waiter', array_column($seen['messages'], 'body'), true),
+        'a peek-only waiter does not receive a batch acknowledged for an earlier waiter');
+    $inbox = answer(request($alice, '/inbox?ack=1&session=new-parent', auth('alice')), 200);
+    check(in_array('acked for the first waiter', array_column($inbox['messages'], 'body'), true),
+        'the acknowledged batch goes to the next acknowledging read');
 }
 
 function testQueueNotices(string $dir, string $alice, $stream, array &$processes): void

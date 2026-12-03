@@ -8,10 +8,15 @@ use CurlHandle;
 
 final class Kanboard
 {
+    /** Default byte budget for one answer: a Kanboard response, or one session's kept batch. */
+    public const ANSWER_BYTES = 32 << 20;
+
     public function __construct(
         private readonly string $base,
         private readonly string $authorization,
         private readonly CurlLoop $curl,
+        /** No Kanboard response may be larger than the doorbell's answer budget. */
+        private readonly int $responseBytes = self::ANSWER_BYTES,
     ) {}
 
     public function ticket(callable $complete): void
@@ -73,6 +78,9 @@ final class Kanboard
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => 5,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_NOPROGRESS => false,
+            CURLOPT_XFERINFOFUNCTION => fn ($handle, int $total, int $received): int
+                => max($total, $received) > $this->responseBytes ? 1 : 0,
         ]);
         if ($method === 'POST') {
             curl_setopt($request, CURLOPT_POSTFIELDS, $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR));
@@ -81,6 +89,9 @@ final class Kanboard
             curl_setopt($request, CURLOPT_PROXY, '');
         }
         $this->curl->add($request, static function (CurlHandle $handle, int $result) use ($complete): void {
+            if ($result === CURLE_ABORTED_BY_CALLBACK) {
+                fwrite(STDERR, "doorbell: refused a Kanboard response over the answer budget\n");
+            }
             $response = $result === CURLE_OK ? json_decode((string) curl_multi_getcontent($handle), true) : null;
             $status = $result === CURLE_OK ? curl_getinfo($handle, CURLINFO_RESPONSE_CODE) : 0;
             $complete($status, is_array($response) ? $response : null);

@@ -28,12 +28,14 @@ $streamUrl = getenv('DOORBELL_STREAM_URL') ?: $boardUrl.'/realtime/v1/events';
 $host = getenv('DOORBELL_HOST') ?: '127.0.0.1';
 $port = getenv('DOORBELL_PORT') ?: '4177';
 $stateDir = getenv('STATE_DIRECTORY');
+$answerBytes = filter_var(getenv('DOORBELL_ANSWER_BYTES') ?: Kanboard::ANSWER_BYTES, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1 << 20]]);
 $token = Config::readToken($tokenFile);
 
 if (!extension_loaded('curl') || !preg_match('/^[A-Za-z0-9_.-]+$/D', $agent)
     || $token === null || !Config::validUrl($boardUrl) || !Config::validUrl($streamUrl)
     || !str_starts_with($host, '127.') || !filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-    || filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]) === false) {
+    || filter_var($port, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]) === false
+    || $answerBytes === false) {
     fwrite(STDERR, "doorbell: configure the agent, private token file and HTTPS or loopback URLs, and enable PHP cURL\n");
     exit(1);
 }
@@ -46,7 +48,7 @@ if ($server === false) {
 
 $authorization = 'Basic '.base64_encode("$agent:$token");
 $curl = new CurlLoop();
-$board = new Kanboard($boardUrl, $authorization, $curl);
+$board = new Kanboard($boardUrl, $authorization, $curl, $answerBytes);
 $events = new EventStream($board, $streamUrl, $curl);
 $stateFile = $stateDir ? $stateDir.'/orchestrator' : null;
-(new Doorbell($board, $events, $curl, $authorization, $stateFile, $agent))->serve($server);
+(new Doorbell($board, $events, $curl, $authorization, $stateFile, $agent, answerBytes: $answerBytes))->serve($server);

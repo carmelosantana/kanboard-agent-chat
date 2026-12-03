@@ -14,7 +14,6 @@ final class Doorbell
     private const HOLD_SECONDS = 86400;
     private const HELD_LIMIT = 8;
     private const RETURNED_SESSIONS = 32;
-    private const RETURNED_BYTES = 64 << 20;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -49,6 +48,7 @@ final class Doorbell
         string $agent,
         private readonly ?\Closure $inboxClock = null,
         private readonly ?\Closure $parentClock = null,
+        private readonly int $answerBytes = Kanboard::ANSWER_BYTES,
     ) {
         $this->guard = new WakeGuard($agent);
         $this->skills = new Skills($board);
@@ -492,11 +492,13 @@ final class Doorbell
         $session = $this->inboxSession;
         $ack = $client['ack'] ?? false;
         $knownRing = $this->pendingRing;
+        // The read belongs to the waiter armed now. A newer waiter must not get its result.
+        $origin = $client === null ? null : [$this->waiter, $client['socket']];
         $this->waking = true;
         $this->refreshInbox = false;
         $this->checkInbox = false;
         $this->reminderAt = null;
-        $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing, $reminderDue): void {
+        $this->inbox($session, $ack, function (int $status, array $inbox) use ($session, $ack, $knownRing, $reminderDue, $origin): void {
             $this->waking = false;
             if ($session !== $this->inboxSession) {
                 if ($status === 200 && $ack) {
@@ -507,6 +509,20 @@ final class Doorbell
 
             $id = $this->waiter;
             $waiter = $id === null ? null : $this->clients[$id];
+            if ($origin !== null && ($id !== $origin[0] || $waiter['socket'] !== $origin[1])) {
+                $this->checkInbox = true;
+                if ($status === 200) {
+                    $this->remember($inbox, $ack, $reminderDue);
+                    if ($ack && $this->hasDelivery($inbox)) {
+                        // Acknowledged for a waiter that has gone: the next acknowledging read gets it whole.
+                        $this->keepReturned($session, $inbox);
+                        if ($waiter !== null && $waiter['ack']) {
+                            $this->respond($id, 200, $this->hold($id, $session, $this->takeReturned($session)));
+                        }
+                    }
+                }
+                return;
+            }
             if ($status !== 200) {
                 $this->checkInbox = true;
                 if ($id !== null) {
@@ -582,20 +598,82 @@ final class Doorbell
                 if ($dropped > 0) {
                     fwrite(STDERR, "doorbell: dropped $dropped deferred $kind\n");
                 }
-                $this->deferred[$session][$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
+                $batch[$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
             }
+            unset($this->deferred[$session]);
+            $this->deferred[$session] = $this->trimToBudget($batch, 'deferred');
+            $this->boundKept($session);
+        }
+    }
+
+    private static function bytes(array $value): int
+    {
+        return strlen(json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /** Drop a batch's oldest items until it fits one answer budget. */
+    private function trimToBudget(array $batch, string $what): array
+    {
+        $size = self::bytes($batch);
+        $dropped = 0;
+        while ($size > $this->answerBytes) {
+            foreach (['messages', 'reminders', 'notice'] as $kind) {
+                if ($batch[$kind] !== []) {
+                    $size -= self::bytes([array_shift($batch[$kind])]) - 1;
+                    ++$dropped;
+                    continue 2;
+                }
+            }
+            break;
+        }
+        if ($dropped > 0) {
+            fwrite(STDERR, "doorbell: dropped $dropped $what items over the answer budget\n");
+        }
+        return $batch;
+    }
+
+    /**
+     * Returned and deferred batches together stay within two answer budgets and 32 sessions. The
+     * longest-idle other sessions go first; their messages stay readable with chat_read room.
+     */
+    private function boundKept(string $session): void
+    {
+        $sizes = [];
+        foreach (['returned', 'deferred'] as $store) {
+            foreach ($this->$store as $key => $batch) {
+                $sizes[] = [$store, $key, self::bytes($batch)];
+            }
+        }
+        $total = array_sum(array_column($sizes, 2));
+        foreach ($sizes as [$store, $key, $size]) {
+            if ($total <= 2 * $this->answerBytes && count($this->returned) <= self::RETURNED_SESSIONS) {
+                break;
+            }
+            if ($key === $session) {
+                continue;
+            }
+            fwrite(STDERR, "doorbell: dropped the $store answer of an idle session\n");
+            unset($this->$store[$key]);
+            $total -= $size;
         }
     }
 
     /** Track an acknowledged answer until its client closes, and return its hook form. */
     private function hold(int $id, string $session, array $delivery): array
     {
-        $held = array_keys(array_filter($this->clients, static fn (array $client): bool => isset($client['held'])));
-        if (count($held) >= self::HELD_LIMIT) {
+        $size = self::bytes($delivery);
+        $held = array_filter($this->clients, static fn (array $client): bool => isset($client['held']));
+        $heldBytes = array_sum(array_map(static fn (array $client): int => $client['held'][2], $held));
+        foreach (array_keys($held) as $oldest) {
+            if (count($held) < self::HELD_LIMIT && $heldBytes + $size <= 2 * $this->answerBytes) {
+                break;
+            }
             // Recover the oldest answer rather than lose it; its client may then see it twice.
-            $this->close($held[0], true);
+            $heldBytes -= $held[$oldest]['held'][2];
+            unset($held[$oldest]);
+            $this->close($oldest, true);
         }
-        $this->clients[$id]['held'] = [$session, $delivery];
+        $this->clients[$id]['held'] = [$session, $delivery, $size];
         return $this->hookInbox($delivery, true);
     }
 
@@ -608,14 +686,8 @@ final class Doorbell
     {
         $batch = isset($this->returned[$session]) ? $this->merge($this->returned[$session], $delivery) : $delivery;
         unset($this->returned[$session]);
-        $this->returned[$session] = $batch;
-        $bytes = array_map(static fn (array $kept): int => strlen(json_encode($kept, JSON_INVALID_UTF8_SUBSTITUTE)), $this->returned);
-        while (count($this->returned) > 1
-            && (count($this->returned) > self::RETURNED_SESSIONS || array_sum($bytes) > self::RETURNED_BYTES)) {
-            $oldest = array_key_first($this->returned);
-            fwrite(STDERR, "doorbell: dropped the returned answer of an idle session\n");
-            unset($this->returned[$oldest], $bytes[$oldest]);
-        }
+        $this->returned[$session] = $this->trimToBudget($batch, 'returned');
+        $this->boundKept($session);
     }
 
     private function takeReturned(string $session): array
