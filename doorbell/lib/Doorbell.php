@@ -497,7 +497,7 @@ final class Doorbell
                     return;
                 }
                 $complete($status, $inbox ?? $data);
-            });
+            }, !$ack);
     }
 
     /** The fields the doorbell and its wake guard read must have the types they expect. */
@@ -698,7 +698,14 @@ final class Doorbell
      */
     private function canAcknowledge(string $session): bool
     {
-        return self::bytes($this->returned[$session] ?? []) + self::bytes($this->deferred[$session] ?? []) < $this->answerBytes;
+        $held = 0;
+        foreach ($this->clients as $client) {
+            if (($client['held'][0] ?? null) === $session) {
+                // A held answer comes back to its session if its hook closes unread.
+                $held += $client['held'][2];
+            }
+        }
+        return $held + self::bytes($this->returned[$session] ?? []) + self::bytes($this->deferred[$session] ?? []) < $this->answerBytes;
     }
 
     /** Answer an acknowledging client from what this session already keeps, with no board read. */
@@ -714,8 +721,9 @@ final class Doorbell
     }
 
     /**
-     * Returned and deferred batches together stay within two answer budgets and 32 sessions. The
-     * longest-idle other sessions go first; their messages stay readable with chat_read room.
+     * Other sessions' returned and deferred batches are dropped, longest-idle first, until the kept
+     * total is within two answer budgets and 32 entries; the current session's batch is never
+     * dropped (canAcknowledge bounds it). Dropped messages stay readable with chat_read room.
      */
     private function boundKept(string $session): void
     {

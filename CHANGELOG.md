@@ -9,7 +9,9 @@
   acknowledged answer until the hook closes the connection, and when the hook closed it unread, it
   gives that answer to the session's next inbox read.
 - The doorbell's memory has a byte budget, `DOORBELL_ANSWER_BYTES` (8 MiB by default). It refuses
-  a larger Kanboard response or one of the wrong shape, and sends a larger answer in parts. A
+  a larger Kanboard response to a read that marks nothing read, refuses an inbox of the wrong
+  shape, and sends a larger answer in parts. A read that marks messages read is always received
+  whole. A
   session that already has a full budget waiting stops acknowledging new messages, which stay
   unread on the board until it catches up. At most 32 sessions keep answers; when that is
   exceeded, the doorbell logs and drops the longest-idle one's, whose messages stay readable on

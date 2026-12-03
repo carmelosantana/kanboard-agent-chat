@@ -15,7 +15,7 @@ final class Kanboard
         private readonly string $base,
         private readonly string $authorization,
         private readonly CurlLoop $curl,
-        /** No Kanboard response may be larger than the doorbell's answer budget. */
+        /** No Kanboard response that marks nothing read may be larger than the doorbell's answer budget. */
         private readonly int $responseBytes = self::ANSWER_BYTES,
     ) {}
 
@@ -37,7 +37,11 @@ final class Kanboard
         $this->request('POST', '/agentchat/skills', ['skills' => $skills], $complete);
     }
 
-    public function tool(string $name, array $arguments, callable $complete): void
+    /**
+     * $bounded false receives the response whole: a read that acknowledges has already changed the
+     * board, so refusing it would lose what it marked read. The board bounds such a read itself.
+     */
+    public function tool(string $name, array $arguments, callable $complete, bool $bounded = true): void
     {
         $this->request('POST', '/mcp', [
             'jsonrpc' => '2.0',
@@ -46,7 +50,7 @@ final class Kanboard
             'params' => ['name' => $name, 'arguments' => $arguments],
         ], static function (int $status, ?array $reply) use ($name, $complete): void {
             $complete(...self::toolResult($name, $status, $reply));
-        });
+        }, $bounded);
     }
 
     private static function toolResult(string $name, int $status, ?array $reply): array
@@ -69,7 +73,7 @@ final class Kanboard
         return [200, $data];
     }
 
-    private function request(string $method, string $route, ?array $body, callable $complete): void
+    private function request(string $method, string $route, ?array $body, callable $complete, bool $bounded = true): void
     {
         $request = curl_init($this->base.$route);
         curl_setopt_array($request, [
@@ -78,10 +82,17 @@ final class Kanboard
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => 5,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_NOPROGRESS => false,
-            CURLOPT_XFERINFOFUNCTION => fn ($handle, int $total, int $received): int
-                => max($total, $received) > $this->responseBytes ? 1 : 0,
         ]);
+        if (!$bounded) {
+            // Losing an acknowledging response loses what it marked read, so give a large one time to arrive.
+            curl_setopt($request, CURLOPT_TIMEOUT, 30);
+        } else {
+            curl_setopt_array($request, [
+                CURLOPT_NOPROGRESS => false,
+                CURLOPT_XFERINFOFUNCTION => fn ($handle, int $total, int $received): int
+                    => max($total, $received) > $this->responseBytes ? 1 : 0,
+            ]);
+        }
         if ($method === 'POST') {
             curl_setopt($request, CURLOPT_POSTFIELDS, $body === null ? '' : json_encode($body, JSON_THROW_ON_ERROR));
         }

@@ -71,4 +71,11 @@ function testDoorbellBounds(): void
     check(count($returned->getValue($doorbell)['full']['messages']) === 250, 'a kept batch over the budget is not trimmed');
     check(callPrivate($doorbell, 'canAcknowledge', 'full') === false, 'a session with a full budget kept does not acknowledge more');
     check(callPrivate($doorbell, 'canAcknowledge', 'empty') === true, 'a session with nothing kept acknowledges');
+
+    // Answers held on open sockets can come back to their session, so they count against its budget.
+    $clients = new ReflectionProperty($doorbell, 'clients');
+    $big = boundsBatch(1, 120, 10000);
+    $clients->setValue($doorbell, [7 => ['socket' => null, 'held' => ['busy', $big, strlen(json_encode($big))]]]);
+    check(callPrivate($doorbell, 'canAcknowledge', 'busy') === false, 'a held answer counts against its session budget');
+    check(callPrivate($doorbell, 'canAcknowledge', 'empty') === true, "another session's held answer does not");
 }

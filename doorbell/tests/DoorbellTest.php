@@ -594,14 +594,25 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     sort($kept);
     check($kept === range(3000, 3199), 'every acknowledged item comes back once, in parts of at most one budget');
 
-    // A Kanboard response larger than the budget is refused, not buffered.
+    // A peek larger than the budget is refused, not buffered: the board marked nothing read.
     $huge = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'body' => str_repeat('z', 100000)." $id"]), range(4000, 4099));
     file_put_contents("$dir/alice-inbox", json_encode(['messages' => $huge] + EMPTY_INBOX));
-    $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    $socket = request($alice, '/inbox?session=new-parent', auth('alice'));
     stream_set_timeout($socket, 10);
     answer($socket, 503);
     check(str_contains(file_get_contents("$dir/alice.err"), 'Kanboard response over the answer budget'), 'an oversized Kanboard response is logged');
+    // An acknowledging read is received whole however large, since the board has already marked it read.
+    $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    stream_set_timeout($socket, 10);
+    $got = array_column(answer($socket, 200)['messages'], 'id');
     unlink("$dir/alice-inbox");
+    for ($i = 0; $i < 4; $i++) {
+        $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+        stream_set_timeout($socket, 10);
+        $got = array_merge($got, array_column(answer($socket, 200)['messages'], 'id'));
+    }
+    sort($got);
+    check($got === range(4000, 4099), 'an oversized acknowledged response loses nothing');
 
     // A hook that read its answer gets it once.
     $read = array_replace($message, ['id' => 1401, 'body' => 'answer read in time']);
