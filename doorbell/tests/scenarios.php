@@ -15,10 +15,18 @@ declare(strict_types=1);
  *   php doorbell/tests/scenarios.php s1 … s7    one scenario against a running stack
  *   php doorbell/tests/scenarios.php real       throwaway `claude -p` and `codex exec` sessions on the hooks
  *   php doorbell/tests/scenarios.php down       stop the doorbells, remove the containers, volumes and work dir
+ *   php doorbell/tests/scenarios.php attach     seed an existing stack (SCENARIO_ATTACH) and start the doorbells;
+ *                                               `down` then stops the doorbells and removes the work dir only
  *
  * Environment: SCENARIO_PORT (8196), SCENARIO_WORK (work dir, default under the system temp dir),
  * JOIST_SRC (~/Projects/Kanboard/floorboard-proto-events/joist), CHAT_HOOKS (~/MCP/kanboard-mcp/chat/hooks),
- * S1_N (20 wakes per session), S5_SECONDS (600), S6_SECONDS (60), S7_SECONDS (60).
+ * S1_N (20 wakes per session), S5_SECONDS (600), S6_SECONDS (60), S7_SECONDS (60; keep it under the s7 hook's
+ * curl --max-time of 65 s, past which the sleeping session loses the answer).
+ * Attaching to an existing stack with the same split (the McpServer staging copy, scripts/staging-up.sh):
+ * SCENARIO_ATTACH (its base URL), SCENARIO_KANBOARD (the Kanboard container, which s6 stops and pauses),
+ * SCENARIO_DB (its SQLite path inside that container) and SCENARIO_LOGS (the directory of the front's access.log,
+ * written in the `wakes` format below). Attach seeds its own throwaway users through a fresh API token it gives
+ * the stack's first active administrator.
  * Tokens stay in the work dir (mode 0600) and the hooks' environment; nothing prints them.
  */
 
@@ -26,8 +34,12 @@ const AGENTS = ['a' => ['claude', '127.0.0.11'], 'b' => ['claude', '127.0.0.12']
 
 $PORT = (int) (getenv('SCENARIO_PORT') ?: 8196);
 $W = rtrim(getenv('SCENARIO_WORK') ?: sys_get_temp_dir().'/agentchat-wakes-'.$PORT, '/');
-$BASE = "http://127.0.0.1:$PORT";
+$ATTACH = getenv('SCENARIO_ATTACH') ?: null;
+$BASE = $ATTACH ? rtrim($ATTACH, '/') : "http://127.0.0.1:$PORT";
 $NAME = "agentchat-wakes-$PORT";
+$KB = getenv('SCENARIO_KANBOARD') ?: "$NAME-kanboard";
+$DB = getenv('SCENARIO_DB') ?: '/var/www/app/data/db.sqlite';
+$LOGS = rtrim(getenv('SCENARIO_LOGS') ?: "$W/logs", '/');
 $HOOKS = getenv('CHAT_HOOKS') ?: getenv('HOME').'/MCP/kanboard-mcp/chat/hooks';
 $FAIL = 0;
 $C = is_file("$W/creds.json") ? json_decode(file_get_contents("$W/creds.json"), true) : null;
@@ -80,8 +92,10 @@ function basic(string $user, string $token): string
 
 function admin(string $method, array $params): mixed
 {
-    global $BASE;
-    [, $b] = http('POST', "$BASE/jsonrpc.php", ['Content-Type: application/json', basic('admin', 'admin')],
+    global $BASE, $W;
+    // An attached stack has no known admin password: attach() gives one administrator a fresh API token instead.
+    $auth = is_file("$W/admin-auth") ? basic(...json_decode(file_get_contents("$W/admin-auth"), true)) : basic('admin', 'admin');
+    [, $b] = http('POST', "$BASE/jsonrpc.php", ['Content-Type: application/json', $auth],
         json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params]));
     $r = json_decode($b, true);
     if (!is_array($r) || isset($r['error'])) {
@@ -211,16 +225,16 @@ function delivered(string $wake, string $tag): array
 
 function kbsql(string $sql): string
 {
-    global $NAME;
-    $php = '$p=new PDO("sqlite:/var/www/app/data/db.sqlite"); $r=$p->query('.var_export($sql, true).'); echo $r ? (string) $r->fetchColumn() : "";';
-    return trim((string) shell_exec('docker exec '.escapeshellarg("$NAME-kanboard").' php -r '.escapeshellarg($php)));
+    global $KB, $DB;
+    $php = '$p=new PDO("sqlite:'.$DB.'"); $r=$p->query('.var_export($sql, true).'); echo $r ? (string) $r->fetchColumn() : "";';
+    return trim((string) shell_exec('docker exec '.escapeshellarg($KB).' php -r '.escapeshellarg($php)));
 }
 
 /** Requests that reached Kanboard (everything the proxy logged outside /realtime/v1/) since byte $from. */
 function kanboardRequests(int $from): array
 {
-    global $W;
-    $f = "$W/logs/access.log";
+    global $LOGS;
+    $f = "$LOGS/access.log";
     clearstatcache();
     $rows = [];
     $text = (string) @file_get_contents($f, false, null, $from);
@@ -235,9 +249,9 @@ function kanboardRequests(int $from): array
 
 function logSize(): int
 {
-    global $W;
+    global $LOGS;
     clearstatcache();
-    return (int) @filesize("$W/logs/access.log");
+    return (int) @filesize("$LOGS/access.log");
 }
 
 function waitFor(callable $ok, float $seconds, float $step = 0.1): bool
@@ -388,11 +402,46 @@ function up(): void
     out("stack up on $BASE (work dir $W)");
 }
 
+/** Seeds an already-running stack (SCENARIO_ATTACH) and starts the doorbells; it never builds or removes containers. */
+function attach(): void
+{
+    global $W, $BASE, $ATTACH, $C;
+    if (!$ATTACH) {
+        throw new RuntimeException('attach needs SCENARIO_ATTACH (the base URL of the running stack)');
+    }
+    foreach (AGENTS as [, $host]) {
+        if (@fsockopen($host, 4177, $e, $s, 0.3)) {
+            throw new RuntimeException("$host:4177 is busy");
+        }
+    }
+    umask(0077);
+    foreach (['', '/state'] as $d) {
+        @mkdir("$W$d", 0700, true);
+    }
+    // Agents' createAgent needs a signed-in administrator, so the stack's first active admin gets a fresh API token.
+    $admin = (int) kbsql("SELECT id FROM users WHERE role = 'app-admin' AND is_active = 1 ORDER BY id LIMIT 1");
+    $name = kbsql("SELECT username FROM users WHERE id = $admin");
+    if ($admin < 1 || $name === '') {
+        throw new RuntimeException("no active administrator on $BASE");
+    }
+    $token = bin2hex(random_bytes(20));
+    kbsql("UPDATE users SET api_access_token = '$token' WHERE id = $admin");
+    file_put_contents("$W/admin-auth", json_encode([$name, $token])."\n");
+    chmod("$W/admin-auth", 0600);
+    if (!str_contains(admin('getMe', [])['username'] ?? '', $name)) {
+        throw new RuntimeException("the administrator's API token does not work on $BASE");
+    }
+    seed();
+    startDoorbells();
+    out("attached to $BASE (work dir $W)");
+}
+
 function seed(): void
 {
-    global $W, $C;
+    global $W, $C, $ATTACH;
     kbsql("INSERT OR REPLACE INTO settings (option, value) VALUES ('agentchat_hub_url', 'unix:///run/joist/control.sock')");
-    $human = 'wakes-human';
+    // An attached stack outlives one run (gate C attaches again for the hook contract): unique names there.
+    $human = $ATTACH ? 'wakes-human-'.bin2hex(random_bytes(3)) : 'wakes-human';
     $hid = (int) admin('createUser', ['username' => $human, 'password' => bin2hex(random_bytes(12)), 'name' => 'Wakes Human', 'role' => 'app-user']);
     $token = bin2hex(random_bytes(20));
     kbsql("UPDATE users SET api_access_token = '$token' WHERE id = $hid");
@@ -448,6 +497,35 @@ function startDoorbells(): void
         }
     }
     usleep(300000);
+}
+
+/**
+ * True once a client's request to this agent's doorbell is in and read: an established connection whose bytes all
+ * left the client (tx_queue 0) and that the doorbell has drained (its side's rx_queue 0). The doorbell handles a
+ * request in the same loop turn it reads it, so an /inbox?wait hook is armed by then.
+ */
+function hookConnected(string $role): bool
+{
+    [$a, $b, $c, $d] = array_map('intval', explode('.', AGENTS[$role][1]));
+    $bell = sprintf('%02X%02X%02X%02X:%04X', $d, $c, $b, $a, 4177);
+    $rows = [];
+    foreach (array_slice(file('/proc/net/tcp', FILE_IGNORE_NEW_LINES) ?: [], 1) as $line) {
+        $f = preg_split('/\s+/', trim($line));
+        if (($f[3] ?? '') === '01') {
+            $rows[] = [$f[1], $f[2], ...explode(':', $f[4])];
+        }
+    }
+    foreach ($rows as [$local, $remote, $tx]) {
+        if ($remote !== $bell || $tx !== '00000000') {
+            continue;
+        }
+        foreach ($rows as [$l, $r, , $rx]) {
+            if ($l === $bell && $r === $local && $rx === '00000000') {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function stopDoorbells(): void
@@ -787,7 +865,7 @@ function postDone(array &$a): ?string
  */
 function s6(): void
 {
-    global $NAME, $W, $BASE;
+    global $KB, $W, $BASE;
     $down = (int) (getenv('S6_SECONDS') ?: 60);
     foreach (['stopped' => $down, 'hung' => 30] as $kind => $secs) {
         out("== s6 board $kind for $secs s");
@@ -806,7 +884,7 @@ function s6(): void
         $wakes = [];
         $posts = ['M1' => postRetry('a', $pid, "M1-$run before the fault", $sa)];
         usleep(150000);
-        run('docker '.($kind === 'stopped' ? 'stop -t 5 ' : 'pause ').escapeshellarg("$NAME-kanboard"));
+        run('docker '.($kind === 'stopped' ? 'stop -t 5 ' : 'pause ').escapeshellarg($KB));
         $faultStart = microtime(true);
         $ev("board $kind");
         sleep(3);
@@ -824,7 +902,7 @@ function s6(): void
             }
             unset($p);
             if ($restored === null && microtime(true) >= $faultEnd) {
-                run('docker '.($kind === 'stopped' ? 'start ' : 'unpause ').escapeshellarg("$NAME-kanboard"));
+                run('docker '.($kind === 'stopped' ? 'start ' : 'unpause ').escapeshellarg($KB));
                 waitFor(fn () => http('GET', "$BASE/", [], null, 2)[0] > 0 && http('GET', "$BASE/", [], null, 2)[0] < 500, 60, 0.1);
                 $restored = microtime(true);
                 $ev('board back (HTTP answering)');
@@ -888,9 +966,14 @@ function s7(): void
         claim('b', $pid, $sb);
         claim('c', $pid, $sc);
         $h = hookStart('chat-doorbell-hook.sh', 'b', $sb, ['CHAT_DOORBELL_WAIT' => '55', 'CHAT_DOORBELL_BUDGET' => '300']);
-        usleep(800000);
+        // Stop the session only once its hook is armed on the doorbell. A fixed delay raced a slow hook start
+        // (a loaded host): the doorbell then had no waiter, only peeked, and the person's ask spent its re-rings
+        // before the hook armed after SIGCONT.
+        if (!waitFor(fn () => hookConnected('b'), 10, 0.02)) {
+            throw new RuntimeException('s7: the hook did not reach doorbell b within 10 s');
+        }
         posix_kill(-$h['pid'], SIGSTOP);
-        $t0 = microtime(true);
+        $stopped = $t0 = microtime(true);
         post('human', $pid, ['b'], "LOST-$run asked by a person", null);
         post('c', $pid, ['b'], "LOST2-$run from a worker agent", $sc);
         // Since the one-read-per-wake doorbell (Task 6), the doorbell may hold acked messages for the
@@ -898,14 +981,27 @@ function s7(): void
         $acked = waitFor(fn () => (inbox('b', $sb)['messages'] ?? null) === [], 5);
         out('RESULT s7 board inbox empty while the session slept: '.($acked ? 'yes (doorbell holds them)' : 'no (still unread on the board)'));
         if ($variant === 'resumed') {
-            sleep($sleep);
+            // The session sleeps S7_SECONDS in all, counted from the SIGSTOP. Slow posts and the 5 s check above
+            // must not stretch it past the hook curl's --max-time (wait + 10 s): a curl that times out on resume
+            // drops the doorbell's buffered answer, which the board already counts as read.
+            usleep((int) max(0, ($stopped + $sleep - microtime(true)) * 1e6));
             posix_kill(-$h['pid'], SIGCONT);
             [$rc, $t1, , $err] = hookWait($h, 15);
             hookKill($h);
             $ids = $rc === 2 ? delivered($err, $run) : [];
             sort($ids);
-            out(sprintf('RESULT s7a resumed after %d s: hook exit %s, %.1f s after the post, delivered %s', $sleep, json_encode($rc), $t1 - $t0, json_encode($ids)));
-            check('s7a: the wake survives the sleep (answer buffered in the socket)', $ids === ['LOST', 'LOST2'], [$rc, substr($err, -300)]);
+            // One read per wake: if the second post rang after the doorbell answered the armed hook, it waits
+            // unread on the board for the next wake. Either place counts; nothing may be lost.
+            $unread = [];
+            foreach ((inbox('b', $sb)['messages'] ?? []) as $m) {
+                if (preg_match('/\b(LOST2?)-'.$run.'/', $m['body'], $mm)) {
+                    $unread[] = $mm[1];
+                }
+            }
+            $all = array_unique(array_merge($ids, $unread));
+            sort($all);
+            out(sprintf('RESULT s7a resumed after %d s: hook exit %s, %.1f s after the post, delivered %s, still unread %s', $sleep, json_encode($rc), $t1 - $t0, json_encode($ids), json_encode($unread)));
+            check('s7a: the wake survives the sleep (answer buffered in the socket)', $rc === 2 && in_array('LOST', $ids, true) && $all === ['LOST', 'LOST2'], [$rc, $unread, substr($err, -300)]);
             continue;
         }
         sleep(2);
@@ -1053,11 +1149,12 @@ $cmd = $argv[1] ?? 'all';
 $scenarios = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'];
 try {
     match (true) {
-        $cmd === 'up' => up(),
+        $cmd === 'up' => $ATTACH ? throw new RuntimeException('SCENARIO_ATTACH is set: use attach') : up(),
+        $cmd === 'attach' => attach(),
         $cmd === 'down' => down(),
         in_array($cmd, [...$scenarios, 'real'], true) => $C !== null ? $cmd() : throw new RuntimeException("no stack at $W: run `up` first"),
-        $cmd === 'all' => (function () use ($scenarios) {
-            up();
+        $cmd === 'all' => (function () use ($scenarios, $ATTACH) {
+            $ATTACH ? attach() : up();
             try {
                 foreach ($scenarios as $s) {
                     $s();
