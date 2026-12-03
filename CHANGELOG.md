@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — 2026-12-03
+
+- The doorbell answers a wake after one Kanboard request instead of two: it reads the inbox first and
+  checks the board's orchestrator selection after the wake has been answered (p50 wake 96 ms for a
+  Claude-shaped hook and 85 ms for a Codex-shaped one, from 108 and 120 ms).
+- A session that slept past its hook's curl timeout no longer loses its wake. The doorbell keeps an
+  acknowledged answer until the hook closes the connection, and when the hook closed it unread, it
+  gives that answer to the session's next inbox read.
+
 ## 0.5.0 — 2026-12-01
 
 - Project chat settings use Harbor's settings kit.
