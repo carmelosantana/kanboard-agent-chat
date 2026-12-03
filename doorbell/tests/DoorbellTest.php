@@ -68,7 +68,9 @@ if (PHP_SAPI === 'cli-server') {
         }
     }
     $data = match ($params['name']) {
-        'read_inbox' => json_decode((string) @file_get_contents("$dir/$user-inbox"), true) ?? EMPTY_INBOX,
+        // Like the board, a moved parent slot hides its project's messages from the old session.
+        'read_inbox' => is_file("$dir/$user-slot") && file_get_contents("$dir/$user-slot") !== ($args['session'] ?? '')
+            ? EMPTY_INBOX : json_decode((string) @file_get_contents("$dir/$user-inbox"), true) ?? EMPTY_INBOX,
         'chat_read' => ['leases' => []],
         'chat_write' => ['parent' => ['session' => $args['session']], 'primary' => $user],
     };
@@ -83,7 +85,8 @@ if (PHP_SAPI === 'cli-server') {
             $data['open'] = [];
         }
     }
-    if ($params['name'] === 'read_inbox' && $args['ack'] && !is_file("$dir/$user-skew")) {
+    $hidden = is_file("$dir/$user-slot") && file_get_contents("$dir/$user-slot") !== ($args['session'] ?? '');
+    if ($params['name'] === 'read_inbox' && $args['ack'] && !$hidden && !is_file("$dir/$user-skew")) {
         @unlink("$dir/$user-inbox");
     }
     $record();
@@ -303,9 +306,13 @@ function testDoorbell(): void
         check(countReads($dir, 'alice') === $before, 'ten idle re-arms made no Kanboard reads');
         $message = ['id' => 1, 'room' => 'project:1', 'from' => 'worker', 'to' => ['alice'], 'body' => 'wake up test', 'ring' => true];
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$message]] + EMPTY_INBOX));
+        $logBefore = count(file("$dir/log"));
         $sent = microtime(true);
         event($streams['alice'], 'epoch-1', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
         $stderr = hookResult($hook, 2, 0.2);
+        $afterHint = array_values(array_filter(array_map(static fn (string $line): array => json_decode($line, true),
+            array_slice(file("$dir/log"), $logBefore)), static fn (array $call): bool => $call[1] === 'alice'));
+        check(($afterHint[0][0] ?? null) === 'read_inbox', 'a wake reads the inbox before the board selection');
         printf("  local SSE-to-hook wake %.1f ms\n", (microtime(true) - $sent) * 1000);
         check(str_contains($stderr, 'wake up test') && str_contains($stderr, 'room:"project:1"') && str_contains($stderr, 'sender_session:"parent"'), 'wake text and reply hint');
 
@@ -435,13 +442,17 @@ function testDoorbell(): void
         $old = request($alice, '/inbox?wait=5&ring=1&ack=1&session=parent', auth('alice'));
         stillWaiting($old, 'old orchestrator was armed before the selection changed');
         file_put_contents("$dir/alice-selected", 'new-parent');
+        file_put_contents("$dir/alice-slot", 'new-parent');
         $switchMessage = array_replace($message, ['id' => 1300, 'body' => 'wake the new parent']);
         file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$switchMessage]] + EMPTY_INBOX));
         event($stream, 'epoch-10', 'rang', ['type' => 'rang', 'user_id' => 1, 'room' => 'project:1']);
         answer($old, 409);
         awaitReads($dir, 'alice', $before, 1);
         $afterSwitch = boardCalls($dir, 'alice', 'read_inbox');
-        check($afterSwitch[$before][2] === ['session' => 'new-parent', 'ack' => false], 'switch retargets the hint read without acknowledging for the old hook');
+        check(count($afterSwitch) === $before + 1 && $afterSwitch[$before][2] === ['session' => 'parent', 'ack' => true],
+            'the hint read the armed session once, then the new selection superseded it');
+        check(is_file("$dir/alice-inbox"), 'the old session acknowledged nothing of the new parent\'s');
+        unlink("$dir/alice-slot");
         answer(request($alice, '/orchestrator', auth('alice'), ['session' => 'parent']), 409);
         answer(request($alice, '/inbox?session=parent', auth('alice')), 409);
         file_put_contents("$dir/parent-time", (string) ((int) file_get_contents("$dir/parent-time") + 120));

@@ -19,6 +19,7 @@ final class Doorbell
     private ?string $boardSession = null;
     private bool $refreshOrchestrator = true;
     private bool $syncingOrchestrator = false;
+    private bool $orchestratorAfterWake = false;
     private array $primaries = [];
     private string $inboxSession;
     private bool $checkInbox = true;
@@ -118,11 +119,18 @@ final class Doorbell
 
             $this->curl->tick();
             if ($this->events->tick($now)) {
-                $this->refreshOrchestrator = $this->refreshInbox = true;
+                $this->refreshInbox = $this->orchestratorAfterWake = true;
             }
             $this->syncOrchestrator();
             if (!$this->syncingOrchestrator) {
                 $this->checkForWake($now);
+            }
+            if ($this->orchestratorAfterWake && !$this->waking && !$this->refreshInbox) {
+                // A hint can also mean the board changed the selection. Check it after
+                // the wake's inbox read so the wake does not wait on a second request.
+                $this->orchestratorAfterWake = false;
+                $this->refreshOrchestrator = true;
+                $this->syncOrchestrator();
             }
             $this->skills->tick($now);
         }

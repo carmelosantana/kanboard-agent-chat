@@ -75,9 +75,10 @@ the arm-time read after a failure.
 fresh parent exists, leaving the parent's hook armed. The Task 7 rerun reported `superseded: no`.
 In the original run, the session-less request superseded the armed hook, which received HTTP 409 and exited 0.
 
-**Current wake requests.** The doorbell makes one inbox read plus one orchestrator read per wake from an SSE
-hint. It reads the orchestrator first so a changed selection routes the inbox read to the correct session
-before anything is acknowledged.
+**Current wake requests.** The doorbell makes one inbox read per wake from an SSE hint, then one orchestrator
+read after the wake has been answered (Carmelo's gate C ruling, Kanboard #7472). The wake no longer waits on the
+selection. When the board moves the selection and the parent slot, the old session's read finds nothing to
+acknowledge; the selection read then supersedes its hook, and the new session's arm read delivers.
 
 ## Other findings
 
@@ -91,7 +92,7 @@ before anything is acknowledged.
 - **Only one non-orchestrator session per agent stays armed.** In scenario 5 the second session of each agent got
   409 at once and exited 0, as the hook contract says. So 6 armed sessions means 3 waiters.
 - **One orchestrator per agent across projects.** The doorbell refreshes the board's selection on startup,
-  stream connection, wake hints and the 30-minute safety read. A changed selection supersedes the old
+  stream connection, after each wake hint's inbox read, and in the 30-minute safety read. A changed selection supersedes the old
   session's armed hook with 409. A project-slot claim applies to that project, so a session with a slot can
   still get 409 from the inbox when another session is the orchestrator. The doorbell uses its cached
   selection if a lookup fails. A board-selected session stays fresh for 3600 seconds after the doorbell
