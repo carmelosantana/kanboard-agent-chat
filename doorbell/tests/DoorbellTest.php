@@ -479,6 +479,7 @@ function testDoorbell(): void
         testSessionSwitchKeepsAnswer($dir, $alice, $stream, $message);
         testSlotFlood($alice);
         testOneAcknowledgingRead($dir, $alice, $message);
+        testHeldBackpressure($dir, $alice, $message);
         testQueueNotices($dir, $alice, $stream, $processes);
         testBoardParentExpiry($dir, $alice, $stream, $message);
         unlink("$dir/alice-selected");
@@ -698,6 +699,30 @@ function testOneAcknowledgingRead(string $dir, string $alice, array $message): v
     check(($second['error'] ?? '') === 'another inbox read is in progress', 'the concurrent read is refused with a retryable error');
     stream_set_timeout($first, 4);
     check(array_column(answer($first, 200)['messages'], 'body') === ['read once'], 'the first read gets the message');
+}
+
+function testHeldBackpressure(string $dir, string $alice, array $message): void
+{
+    // Answers still held on open sockets count against the session: with a full budget held and
+    // nothing else kept, an acknowledging read is told to retry and the board is not read.
+    $big = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'held', 'body' => str_repeat('h', 100000)." $id"]), range(8000, 8099));
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => $big] + EMPTY_INBOX));
+    $open = [];
+    for ($i = 0; $i < 2; $i++) {
+        $socket = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+        stream_set_timeout($socket, 10);
+        check(str_starts_with((string) stream_get_contents($socket), 'HTTP/1.1 200 '), 'a held part is answered');
+        $open[] = $socket; // read but not closed: the doorbell still holds it
+    }
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [array_replace($message, ['id' => 8100, 'from' => 'held', 'body' => 'after the held parts'])]] + EMPTY_INBOX));
+    $reads = substr_count(file_get_contents("$dir/log"), '"read_inbox"');
+    $refused = answer(request($alice, '/inbox?ack=1&session=new-parent', auth('alice')), 503);
+    check(substr_count(file_get_contents("$dir/log"), '"read_inbox"') === $reads, 'a full held budget stops the board read');
+    check(str_contains($refused['error'] ?? '', 'retry'), 'the refused read says to retry');
+    array_map('fclose', $open);
+    usleep(100000);
+    check(array_column(answer(request($alice, '/inbox?ack=1&session=new-parent', auth('alice')), 200)['messages'], 'body') === ['after the held parts'],
+        'once the held answers are read, the next read reaches the board');
 }
 
 function testSlotFlood(string $alice): void

@@ -270,7 +270,11 @@ final class Doorbell
                 $this->clients[$id]['until'] = $now + $wait;
                 return;
             }
-            if ($ack && !$this->canAcknowledge($session) && $this->serveBacklog($id, $session)) {
+            if ($ack && !$this->canAcknowledge($session)) {
+                if (!$this->serveBacklog($id, $session)) {
+                    // A full budget is still held on open sockets: nothing more is acknowledged until they close.
+                    $this->respond($id, 503, ['error' => 'earlier answers are still being delivered; retry']);
+                }
                 return;
             }
             if ($ack && isset($this->acking[$session])) {
@@ -556,8 +560,9 @@ final class Doorbell
         $pending = ($client['ring'] ?? true) ? $this->pendingRing : $this->pendingDelivery;
         $reminderDue = $now >= ($this->reminderAt ?? INF);
         $armedAndDue = $client !== null && ($this->checkInbox || $pending || $reminderDue);
-        if (!$this->waking && $client !== null && $client['ack'] && !$this->canAcknowledge($this->inboxSession)
-            && $this->serveBacklog($this->waiter, $this->inboxSession)) {
+        if (!$this->waking && $client !== null && $client['ack'] && !$this->canAcknowledge($this->inboxSession)) {
+            // Answer from the backlog, or, when the budget is held on open sockets, wait for them to close.
+            $this->serveBacklog($this->waiter, $this->inboxSession);
             return;
         }
         if ($this->waking || (!$this->refreshInbox && !$armedAndDue)) {
