@@ -518,6 +518,38 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
     check(array_column($inbox['messages'], 'body') === ['answer the sleeper missed'], 'the next arm gets the answer its client never read');
     check(countReads($dir, 'alice') === $before + 1, 'the redelivery made no board read');
 
+    // A plain acknowledging read that is reset unread is held the same way.
+    $plain = array_replace($message, ['id' => 1402, 'body' => 'plain read lost']);
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => [$plain]] + EMPTY_INBOX));
+    $reader = request($alice, '/inbox?ack=1&session=new-parent', auth('alice'));
+    $read = [$reader];
+    check(stream_select($read, $write, $except, 2) === 1, 'the plain read was answered');
+    usleep(50000);
+    fclose($reader);
+    usleep(50000);
+    $inbox = answer(request($alice, $url, auth('alice')), 200);
+    check(array_column($inbox['messages'], 'body') === ['plain read lost'], 'a reset plain read is redelivered on the next arm');
+
+    // A client that stops draining a large answer: the write times out and the answer is kept.
+    $big = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'from' => 'bulk', 'body' => str_repeat('x', 131072)." $id"]), range(1500, 1649));
+    file_put_contents("$dir/alice-inbox", json_encode(['messages' => $big] + EMPTY_INBOX));
+    // A 4 KB receive window: the doorbell cannot finish the write, so its 5 s write timeout fires.
+    [$host, $port] = explode(':', $alice);
+    $stalled = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+    socket_set_option($stalled, SOL_SOCKET, SO_RCVBUF, 4096);
+    check(socket_connect($stalled, $host, (int) $port), 'stalled client connected');
+    socket_write($stalled, "GET $url HTTP/1.1\r\nHost: $alice\r\nAuthorization: ".auth('alice')."\r\nContent-Length: 0\r\n\r\n");
+    usleep(100000);
+    event($stream, 'epoch-203', 'rang', $hint);
+    usleep(6500000);
+    socket_close($stalled);
+    $socket = request($alice, $url, auth('alice'));
+    stream_set_timeout($socket, 10);
+    $started = microtime(true);
+    $inbox = answer($socket, 200);
+    check(microtime(true) - $started < 5, 'a held answer ends at EOF, so a client reading to the end does not wait');
+    check(count($inbox['messages']) === 150, 'an answer whose write timed out is redelivered whole');
+
     // A hook that read its answer gets it once.
     $read = array_replace($message, ['id' => 1401, 'body' => 'answer read in time']);
     $waiter = request($alice, $url, auth('alice'));

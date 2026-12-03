@@ -21,7 +21,7 @@ foreach ([
         echo "PASS $name\n";
     } catch (Throwable $error) {
         ++$failed;
-        fwrite(STDERR, "FAIL $name: {$error->getMessage()}\n");
+        fwrite(STDERR, "FAIL $name: {$error->getMessage()}\n".(getenv("TRACE") ? $error->getTraceAsString()."\n" : ""));
     }
 }
 exit($failed === 0 ? 0 : 1);

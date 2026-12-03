@@ -13,6 +13,7 @@ final class Doorbell
     private const DEFERRED_LIMIT = 200;
     private const HOLD_SECONDS = 86400;
     private const HELD_LIMIT = 8;
+    private const RETURNED_SESSIONS = 8;
 
     private array $clients = [];
     private ?int $waiter = null;
@@ -109,7 +110,9 @@ final class Doorbell
                     $this->close($id, true);
                 } elseif ($sent === strlen($this->clients[$id]['response'])) {
                     if (isset($this->clients[$id]['held'])) {
-                        // Keep the socket until the client closes it, to learn whether it read the answer.
+                        // Send EOF but keep the socket until the client closes it: a reset then
+                        // means it closed with the answer unread.
+                        stream_socket_shutdown($socket, STREAM_SHUT_WR);
                         unset($this->clients[$id]['response']);
                         $this->clients[$id]['until'] = $now + self::HOLD_SECONDS;
                     } else {
@@ -124,7 +127,8 @@ final class Doorbell
                     if ($id === $this->waiter) {
                         $this->respond($id, 200, self::emptyInbox() + ['timeout' => true]);
                     } else {
-                        $this->close($id);
+                        // A held answer whose write did not finish was not read.
+                        $this->close($id, isset($client['response']));
                     }
                 }
             }
@@ -260,9 +264,9 @@ final class Doorbell
                     $inbox = $this->merge($this->takeReturned($session), $inbox);
                 }
                 if (($this->clients[$id]['socket'] ?? null) === $socket) {
-                    $this->respond($id, $status, $status === 200
-                        ? $this->hookInbox($this->withDeferred($session, $inbox, $ack), $ack)
-                        : $inbox);
+                    $delivery = $status === 200 ? $this->withDeferred($session, $inbox, $ack) : $inbox;
+                    $this->respond($id, $status, $status !== 200 ? $inbox
+                        : ($ack && $this->hasDelivery($delivery) ? $this->hold($id, $session, $delivery) : $this->hookInbox($delivery, $ack)));
                 } elseif ($status === 200 && $ack) {
                     $this->defer($session, $inbox);
                 }
@@ -587,10 +591,30 @@ final class Doorbell
     {
         $held = array_keys(array_filter($this->clients, static fn (array $client): bool => isset($client['held'])));
         if (count($held) >= self::HELD_LIMIT) {
-            $this->close($held[0]);
+            // Recover the oldest answer rather than lose it; its client may then see it twice.
+            $this->close($held[0], true);
         }
         $this->clients[$id]['held'] = [$session, $delivery];
         return $this->hookInbox($delivery, true);
+    }
+
+    private function keepReturned(string $session, array $delivery): void
+    {
+        $batch = isset($this->returned[$session]) ? $this->merge($this->returned[$session], $delivery) : $delivery;
+        unset($this->returned[$session]);
+        foreach (['messages', 'reminders', 'notice'] as $kind) {
+            $dropped = count($batch[$kind]) - self::DEFERRED_LIMIT;
+            if ($dropped > 0) {
+                fwrite(STDERR, "doorbell: dropped $dropped returned $kind\n");
+                $batch[$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
+            }
+        }
+        $this->returned[$session] = $batch;
+        while (count($this->returned) > self::RETURNED_SESSIONS) {
+            $oldest = array_key_first($this->returned);
+            fwrite(STDERR, "doorbell: dropped the returned answer of an idle session\n");
+            unset($this->returned[$oldest]);
+        }
     }
 
     private function takeReturned(string $session): array
@@ -658,8 +682,7 @@ final class Doorbell
     {
         if ($unread && isset($this->clients[$id]['held'])) {
             [$session, $delivery] = $this->clients[$id]['held'];
-            $this->returned[$session] = isset($this->returned[$session])
-                ? $this->merge($this->returned[$session], $delivery) : $delivery;
+            $this->keepReturned($session, $delivery);
         }
         fclose($this->clients[$id]['socket']);
         unset($this->clients[$id]);
