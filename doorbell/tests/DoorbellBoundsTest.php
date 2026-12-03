@@ -58,5 +58,17 @@ function testDoorbellBounds(): void
     check($normalize(['notice' => [['x']]]) === null, 'a notice that is not text is refused');
     check($normalize(['messages' => [], 'extra' => 1]) === ['messages' => [], 'reminders' => [], 'open' => [], 'notice' => []],
         'a valid inbox is normalized');
+    check($normalize(['open' => [['message_id' => 1, 'next_ring_at' => []]]]) === null, 'a non-numeric re-ring time is refused');
+    check($normalize(['messages' => [['id' => 1, 'room' => 'project:1', 'from' => 'w', 'body' => 'x', 'to' => 'alice']]]) === null,
+        'a recipient list that is not a list is refused');
+    check($normalize(['messages' => [['id' => 1, 'room' => [], 'from' => 'w', 'body' => 'x']]]) === null, 'a room that is not text is refused');
     check(AgentChat\Doorbell\Kanboard::ANSWER_BYTES === 8 << 20, 'the default answer budget is 8 MiB');
+
+    // Acknowledged items are never trimmed: a session over budget stops acknowledging instead.
+    $doorbell = boundsDoorbell($budget);
+    $returned = new ReflectionProperty($doorbell, 'returned');
+    callPrivate($doorbell, 'keepReturned', 'full', boundsBatch(1, 250, 10000));
+    check(count($returned->getValue($doorbell)['full']['messages']) === 250, 'a kept batch over the budget is not trimmed');
+    check(callPrivate($doorbell, 'canAcknowledge', 'full') === false, 'a session with a full budget kept does not acknowledge more');
+    check(callPrivate($doorbell, 'canAcknowledge', 'empty') === true, 'a session with nothing kept acknowledges');
 }

@@ -159,7 +159,8 @@ final class Doorbell
 
     private function accept($server, float $now): void
     {
-        while (($socket = @stream_socket_accept($server, 0)) !== false) {
+        // At most 16 accepts per round, so a flood cannot starve the board and stream work.
+        for ($accepted = 0; $accepted < 16 && ($socket = @stream_socket_accept($server, 0)) !== false; ++$accepted) {
             if (count($this->clients) >= self::CLIENT_LIMIT) {
                 // Full: make room by closing the oldest connection that has not sent a whole request.
                 $idle = array_keys(array_filter($this->clients, fn (array $client, int $id): bool => $id !== $this->waiter
@@ -253,8 +254,7 @@ final class Doorbell
                 }
                 $this->supersede();
                 $this->selectInbox($session);
-                if ($ack && isset($this->returned[$session])) {
-                    $this->respond($id, 200, $this->hold($id, $session, $this->takeReturned($session)));
+                if ($ack && (isset($this->returned[$session]) || !$this->canAcknowledge($session)) && $this->serveBacklog($id, $session)) {
                     return;
                 }
                 if ($this->lastInboxRead === null || $this->inboxTime() - $this->lastInboxRead >= self::INBOX_FRESHNESS_SECONDS) {
@@ -267,6 +267,9 @@ final class Doorbell
                 $this->clients[$id]['ack'] = $ack;
                 $this->clients[$id]['ring'] = ($params['ring'] ?? '') === '1';
                 $this->clients[$id]['until'] = $now + $wait;
+                return;
+            }
+            if ($ack && !$this->canAcknowledge($session) && $this->serveBacklog($id, $session)) {
                 return;
             }
             $this->clients[$id]['pending'] = true;
@@ -486,6 +489,26 @@ final class Doorbell
             });
     }
 
+    /** The fields the doorbell and its wake guard read must have the types they expect. */
+    private static function validItem(array $item): bool
+    {
+        foreach (['room', 'from', 'body'] as $text) {
+            if (isset($item[$text]) && !is_string($item[$text])) {
+                return false;
+            }
+        }
+        foreach (['id', 'message_id'] as $key) {
+            if (isset($item[$key]) && !is_int($item[$key]) && !is_string($item[$key])) {
+                return false;
+            }
+        }
+        if (isset($item['next_ring_at']) && !is_int($item['next_ring_at']) && !is_float($item['next_ring_at'])) {
+            return false;
+        }
+        return !isset($item['to']) || (is_array($item['to']) && array_is_list($item['to'])
+            && array_filter($item['to'], static fn ($name): bool => !is_string($name)) === []);
+    }
+
     /** The inbox's four lists, or null when Kanboard returned something else. */
     private static function normalizeInbox(array $data): ?array
     {
@@ -495,7 +518,7 @@ final class Doorbell
                 return null;
             }
             foreach ($items as $item) {
-                if ($kind === 'notice' ? !is_string($item) : !is_array($item)) {
+                if ($kind === 'notice' ? !is_string($item) : !is_array($item) || !self::validItem($item)) {
                     return null;
                 }
             }
@@ -522,6 +545,10 @@ final class Doorbell
         $pending = ($client['ring'] ?? true) ? $this->pendingRing : $this->pendingDelivery;
         $reminderDue = $now >= ($this->reminderAt ?? INF);
         $armedAndDue = $client !== null && ($this->checkInbox || $pending || $reminderDue);
+        if (!$this->waking && $client !== null && $client['ack'] && !$this->canAcknowledge($this->inboxSession)
+            && $this->serveBacklog($this->waiter, $this->inboxSession)) {
+            return;
+        }
         if ($this->waking || (!$this->refreshInbox && !$armedAndDue)) {
             return;
         }
@@ -639,7 +666,7 @@ final class Doorbell
                 $batch[$kind] = array_slice($batch[$kind], -self::DEFERRED_LIMIT);
             }
             unset($this->deferred[$session]);
-            $this->deferred[$session] = $this->trimToBudget($batch, 'deferred');
+            $this->deferred[$session] = $batch;
             $this->boundKept($session);
         }
     }
@@ -649,25 +676,25 @@ final class Doorbell
         return strlen(json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
-    /** Drop a batch's oldest items until it fits one answer budget. */
-    private function trimToBudget(array $batch, string $what): array
+    /**
+     * Acknowledged items are never dropped to save memory. A session that already keeps a full
+     * budget stops acknowledging: new messages stay unread on the board until its backlog is read.
+     */
+    private function canAcknowledge(string $session): bool
     {
-        $size = self::bytes($batch);
-        $dropped = 0;
-        while ($size > $this->answerBytes) {
-            foreach (['messages', 'reminders', 'notice'] as $kind) {
-                if ($batch[$kind] !== []) {
-                    $size -= self::bytes([array_shift($batch[$kind])]) - 1;
-                    ++$dropped;
-                    continue 2;
-                }
-            }
-            break;
+        return self::bytes($this->returned[$session] ?? []) + self::bytes($this->deferred[$session] ?? []) < $this->answerBytes;
+    }
+
+    /** Answer an acknowledging client from what this session already keeps, with no board read. */
+    private function serveBacklog(int $id, string $session): bool
+    {
+        $backlog = $this->withDeferred($session, $this->returned[$session] ?? self::emptyInbox(), true);
+        unset($this->returned[$session]);
+        if (!$this->hasDelivery($backlog)) {
+            return false;
         }
-        if ($dropped > 0) {
-            fwrite(STDERR, "doorbell: dropped $dropped $what items over the answer budget\n");
-        }
-        return $batch;
+        $this->respond($id, 200, $this->hold($id, $session, $backlog));
+        return true;
     }
 
     /**
@@ -733,7 +760,7 @@ final class Doorbell
         // A held answer that comes back is older than anything kept for its session since.
         $batch = $kept === null ? $delivery : ($older ? $this->merge($delivery, $kept) : $this->merge($kept, $delivery));
         unset($this->returned[$session]);
-        $this->returned[$session] = $this->trimToBudget($batch, 'returned');
+        $this->returned[$session] = $batch;
         $this->boundKept($session);
     }
 

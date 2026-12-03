@@ -590,9 +590,8 @@ function testLostAnswer(string $dir, string $alice, $stream, array $message): vo
         stream_set_timeout($socket, 10);
         $kept = array_merge($kept, array_column(answer($socket, 200)['messages'], 'id'));
     }
-    check(in_array(3199, $kept, true) && !in_array(3000, $kept, true) && $kept === array_values(array_unique($kept)),
-        'one session\'s merged answers are trimmed to the budget, oldest first');
-    check(str_contains(file_get_contents("$dir/alice.err"), 'over the answer budget'), 'trimming over the budget is logged');
+    sort($kept);
+    check($kept === range(3000, 3199), 'every acknowledged item comes back once, in parts of at most one budget');
 
     // A Kanboard response larger than the budget is refused, not buffered.
     $huge = array_map(static fn (int $id): array => array_replace($message, ['id' => $id, 'body' => str_repeat('z', 100000)." $id"]), range(4000, 4099));
