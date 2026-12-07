@@ -366,7 +366,11 @@ class PanelControllerTest extends Base
     {
         $this->container['request'] = $this->getMockBuilder(Request::class)
             ->onlyMethods($payload instanceof \ArrayObject ? ['getJson'] : ['getBody'])
-            ->setConstructorArgs([$this->container, ['REQUEST_METHOD' => $method, 'HTTP_AUTHORIZATION' => $header], $params, $post, [], []])
+            ->setConstructorArgs([$this->container, [
+                'REQUEST_METHOD' => $method,
+                'HTTP_AUTHORIZATION' => $header,
+                'CONTENT_TYPE' => 'application/json',
+            ], $params, $post, [], []])
             ->getMock();
         if ($payload instanceof \ArrayObject) {
             $this->container['request']->method('getJson')->willReturn($payload);
