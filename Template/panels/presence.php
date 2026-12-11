@@ -1,15 +1,14 @@
 <?php
 
-use ChatParts\View\Notice;
 use ChatParts\Model\Participant;
 use ChatParts\View\Avatar;
 ?>
 
-<h3><?= e('Active sessions') ?></h3>
+<h3 class="agentchat-pane__heading"><?= e('Active sessions') ?></h3>
 <?php if ($sessions === []): ?>
-    <?= new Notice($host, 'info', t('No sessions active in the last 5 minutes.')) ?>
+    <p class="agentchat-pane__empty"><?= e('No sessions active in the last 5 minutes.') ?></p>
 <?php else: ?>
-    <ul class="cp-rail__list">
+    <ul class="agentchat-pane__list">
         <?php foreach ($sessions as $session): ?>
             <?php
             $userId = (int) $session['user_id'];
@@ -18,17 +17,17 @@ use ChatParts\View\Avatar;
             $isPrimary = $primary === $userId;
             $isOrchestrator = ($orchestrators[$userId] ?? null) === $sessionId;
             ?>
-            <li>
-                <div class="cp-rail__item">
+            <li class="agentchat-pane__item">
+                <div class="agentchat-pane__who">
                     <?= new Avatar($host, new Participant('agent', (string) $userId, $session['username'])) ?>
                     <strong><?= $host->escape($session['username']) ?></strong>
-                    <code><?= $host->escape($sessionId) ?></code>
+                    <?php if ($isParent): ?><span class="agentchat-tag"><?= e('Parent') ?></span><?php endif ?>
+                    <?php if ($isPrimary): ?><span class="agentchat-tag"><?= e('Primary agent') ?></span><?php endif ?>
+                    <?php if ($isOrchestrator): ?><span class="agentchat-tag"><?= e('Orchestrator') ?></span><?php endif ?>
                 </div>
-                <?php if ($isParent): ?><span><?= e('Parent') ?></span><?php endif ?>
-                <?php if ($isPrimary): ?><span><?= e('Primary agent') ?></span><?php endif ?>
-                <?php if ($isOrchestrator): ?><span><?= e('Orchestrator') ?></span><?php endif ?>
+                <code class="agentchat-pane__code"><?= $host->escape($sessionId) ?></code>
                 <?php if ($can_operate && array_key_exists($userId, $orchestrators)): ?>
-                    <form method="post" data-session-action>
+                    <form method="post" class="agentchat-pane__actions" data-session-action>
                         <?= $host->csrfField() ?>
                         <input type="hidden" name="user_id" value="<?= $userId ?>">
                         <input type="hidden" name="session" value="<?= $host->escape($sessionId) ?>">
@@ -49,21 +48,25 @@ use ChatParts\View\Avatar;
     </ul>
 <?php endif ?>
 
-<h3><?= e('Project parent slots') ?></h3>
+<h3 class="agentchat-pane__heading"><?= e('Project parent slots') ?></h3>
 <?php if ($slots === []): ?>
-    <?= new Notice($host, 'info', t('No parent slots claimed.')) ?>
+    <p class="agentchat-pane__empty"><?= e('No parent slots claimed.') ?></p>
 <?php else: ?>
-    <ul>
+    <ul class="agentchat-pane__list">
         <?php foreach ($slots as $slot): ?>
-            <li>
-                <strong><?= $host->escape($slot['username']) ?></strong>
-                <code><?= $host->escape($slot['session_id']) ?></code><br>
-                <?php if ($slot['fresh']): ?>
-                    <?= e('Reclaim at') ?>
-                    <time datetime="<?= gmdate(DATE_ATOM, $slot['reclaim_at']) ?>"><?= $host->escape($this->dt->datetime($slot['reclaim_at'])) ?></time>
-                <?php else: ?>
-                    <?= e('Reclaimable now') ?>
-                <?php endif ?>
+            <li class="agentchat-pane__item">
+                <div class="agentchat-pane__who">
+                    <strong><?= $host->escape($slot['username']) ?></strong>
+                    <span class="agentchat-pane__meta">
+                        <?php if ($slot['fresh']): ?>
+                            <?= e('Reclaim at') ?>
+                            <time datetime="<?= gmdate(DATE_ATOM, $slot['reclaim_at']) ?>"><?= $host->escape($this->dt->datetime($slot['reclaim_at'])) ?></time>
+                        <?php else: ?>
+                            <?= e('Reclaimable now') ?>
+                        <?php endif ?>
+                    </span>
+                </div>
+                <code class="agentchat-pane__code"><?= $host->escape($slot['session_id']) ?></code>
             </li>
         <?php endforeach ?>
     </ul>

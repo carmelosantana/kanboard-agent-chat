@@ -391,6 +391,45 @@ class RoomControllerTest extends Base
         $this->assertStringNotContainsString('name="message"', $html);
     }
 
+    public function testComposerOffersTheOtherMembersToMention(): void
+    {
+        $this->post($this->room($this->projectA), $this->member, 'earlier');
+        $this->loginAs($this->member);
+
+        $html = $this->call('show', ['project_id' => $this->projectA])['body'];
+
+        $this->assertMatchesRegularExpression('~<div class="agentchat-composer">\s*<form class="cp-box".*</form>\s*<ul id="cp-mention" class="cp-mention" role="listbox"~s', $html, 'the @ list sits beside the composer');
+        $this->assertMatchesRegularExpression('~data-handle="vic"><span class="cp-avatar[^>]*>[^<]*</span><span class="cp-mention__name">Vic Viewer</span>~', $html);
+        $this->assertStringNotContainsString('data-handle="mia"', $html, 'nobody mentions themselves');
+        $this->assertStringNotContainsString('data-handle="otto"', $html, 'not a member of this project');
+        $this->assertStringNotContainsString('data-handle="bot"', $html, 'no AiConnector in tests: the bot is not offered');
+        $this->assertStringNotContainsString('agentchat-empty', $html, 'the room has a message');
+    }
+
+    public function testAUsernameAMentionCannotSpellIsNotOffered(): void
+    {
+        $this->user('ann lee', 'Ann Lee', Role::PROJECT_MEMBER);
+        $this->loginAs($this->member);
+
+        $html = $this->call('show', ['project_id' => $this->projectA])['body'];
+
+        $this->assertStringContainsString('Ann Lee', $html, 'still on the rail');
+        $this->assertStringNotContainsString('data-handle="ann lee"', $html);
+    }
+
+    public function testAnEmptyRoomSaysSoAndAViewerGetsNoMentionList(): void
+    {
+        $this->loginAs($this->member);
+        $html = $this->call('show', ['project_id' => $this->projectA])['body'];
+        $this->assertMatchesRegularExpression('~<div class="agentchat-empty">.*No messages yet.*type @ to mention someone~s', $html);
+
+        $this->loginAs($this->viewer);
+        $html = $this->call('show', ['project_id' => $this->projectA])['body'];
+        $this->assertMatchesRegularExpression('~<div class="agentchat-empty">.*Nobody has posted in this room so far~s', $html);
+        $this->assertStringNotContainsString('cp-mention', $html);
+        $this->assertStringNotContainsString('agentchat-composer', $html);
+    }
+
     public function testPeopleRailSitsBehindAToggleWithoutScript(): void
     {
         $this->loginAs($this->member);
@@ -426,6 +465,7 @@ class RoomControllerTest extends Base
             'plugins/AgentChat/vendor-chatparts/assets/htmx.min.js',
             'plugins/AgentChat/vendor-chatparts/assets/htmx-ext-sse.js',
             'plugins/AgentChat/vendor-chatparts/assets/chatparts.js',
+            'plugins/AgentChat/Assets/agentchat.js',
         ], array_column($hook->getListeners('template:layout:js'), 'template'));
         $this->assertSame(['plugins/AgentChat/vendor-chatparts/assets/chatparts.css', 'plugins/AgentChat/Assets/agentchat.css'], array_column($hook->getListeners('template:layout:css'), 'template'));
         $this->assertSame(['AgentChat:layout/htmx-meta'], array_column($hook->getListeners('template:layout:head'), 'template'));

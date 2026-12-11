@@ -1,17 +1,16 @@
 <?php
 
-use ChatParts\View\Notice;
 use Kanboard\Plugin\AgentChat\Model\InboxModel;
 ?>
 
 <?php if ($tasks === []): ?>
-    <?= new Notice($host, 'info', t('No open ring tasks.')) ?>
+    <p class="agentchat-pane__empty"><?= e('No open ring tasks.') ?></p>
 <?php else: ?>
-    <ul>
+    <ul class="agentchat-pane__list">
         <?php foreach ($tasks as $task): ?>
-            <li>
+            <li class="agentchat-pane__item">
                 <strong><?= $host->escape(t('%s to %s', InboxModel::senderName($task), $task['recipient'])) ?></strong>
-                <p><?= $host->escape($task['body_text']) ?></p>
+                <p class="agentchat-pane__text"><?= $host->escape($task['body_text']) ?></p>
             </li>
         <?php endforeach ?>
     </ul>
