@@ -8,6 +8,7 @@ use Kanboard\Plugin\AgentChat\Bot\ContextBudget;
 use Kanboard\Plugin\AgentChat\Bot\Mention;
 use Kanboard\Controller\BaseController;
 use Kanboard\Core\Controller\AccessForbiddenException;
+use Kanboard\Model\UserModel;
 use Kanboard\Plugin\AgentChat\Helper\KanboardHost;
 use Kanboard\Plugin\AgentChat\Model\AccessPolicy;
 use Kanboard\Plugin\AgentChat\Model\AiGate;
@@ -72,7 +73,8 @@ class RoomController extends BaseController
             'botImages' => (new ProjectSettings($this->container, (int) $project['id']))->botImages(),
             // Managers learn why there is no bot; everyone else just does not see it.
             'botUnavailable' => $policy->canManage($userId, (int) $project['id']) && ! AiGate::isReadyFor($this->container, (int) $project['id']),
-            'members' => $this->members((int) $project['id'], $canAsk),
+            'members' => $members = $this->members((int) $project['id'], $canAsk),
+            'mentions' => $canPost ? $this->mentions($members, $userId) : [],
         ]));
     }
 
@@ -238,20 +240,45 @@ class RoomController extends BaseController
      * People and agents from the project roles, and the project bot under Bots when this user
      * may ask it (the rail is where people find @bot).
      *
-     * @return array<'people'|'agents'|'bots', list<array{id: string, name: string}>>
+     * @return array<'people'|'agents'|'bots', list<array{id: string, name: string, handle: string}>>
      */
     private function members(int $projectId, bool $withBot): array
     {
         $resolver = new ParticipantResolver($this->container);
         $groups = ['people' => [], 'agents' => []];
-        foreach (array_keys($this->projectUserRoleModel->getAllUsers($projectId)) as $userId) {
+        $userIds = array_keys($this->projectUserRoleModel->getAllUsers($projectId));
+        $usernames = $userIds === [] ? [] : array_column(
+            $this->db->table(UserModel::TABLE)->in('id', $userIds)->columns('id', 'username')->findAll(), 'username', 'id'
+        );
+        foreach ($userIds as $userId) {
             $p = $resolver->forUser((int) $userId);
-            $groups[$p->kind === 'agent' ? 'agents' : 'people'][] = ['id' => (string) $p->id, 'name' => $p->name];
+            $groups[$p->kind === 'agent' ? 'agents' : 'people'][] = ['id' => (string) $p->id, 'name' => $p->name, 'handle' => (string) ($usernames[$userId] ?? '')];
         }
         if ($withBot) {
             $bot = $resolver->bot();
-            $groups['bots'] = [['id' => (string) $bot->id, 'name' => $bot->name]];
+            $groups['bots'] = [['id' => (string) $bot->id, 'name' => $bot->name, 'handle' => 'bot']];
         }
         return $groups;
+    }
+
+    /**
+     * The composer's `@` list, from the rail's members: the bot (when this user may ask it), then
+     * agents, then people, without the viewer. A handle is what a mention matches (InboxModel,
+     * Mention): the username, or `bot`. A username a mention cannot spell is left out.
+     *
+     * @return list<array{kind: string, handle: string, name: string, id: string}>
+     */
+    private function mentions(array $members, int $viewerId): array
+    {
+        $entries = [];
+        foreach (['bots' => 'bot', 'agents' => 'agent', 'people' => 'human'] as $group => $kind) {
+            foreach ($members[$group] ?? [] as $member) {
+                $own = $kind !== 'bot' && $member['id'] === (string) $viewerId;
+                if (! $own && preg_match('/^[A-Za-z0-9_.-]+$/', $member['handle']) === 1) {
+                    $entries[] = ['kind' => $kind, 'handle' => $member['handle'], 'name' => $member['name'], 'id' => $member['id']];
+                }
+            }
+        }
+        return $entries;
     }
 }

@@ -1,18 +1,20 @@
-<?php use ChatParts\View\Notice; ?>
-
 <?php if ($leases === []): ?>
-    <?= new Notice($host, 'info', t('No live leases.')) ?>
+    <p class="agentchat-pane__empty"><?= e('No live leases.') ?></p>
 <?php else: ?>
-    <ul>
+    <ul class="agentchat-pane__list">
         <?php foreach ($leases as $lease): ?>
-            <li>
-                <strong><?= $host->escape($lease['agent']) ?></strong> ·
-                <?= e('Expires at') ?>
-                <time datetime="<?= gmdate(DATE_ATOM, $lease['expires_at']) ?>"><?= $host->escape($this->dt->datetime($lease['expires_at'])) ?></time>
-                <p><code><?= $host->escape($lease['repo']) ?></code></p>
-                <ul>
+            <li class="agentchat-pane__item">
+                <div class="agentchat-pane__who">
+                    <strong><?= $host->escape($lease['agent']) ?></strong>
+                    <span class="agentchat-pane__meta">
+                        <?= e('Expires at') ?>
+                        <time datetime="<?= gmdate(DATE_ATOM, $lease['expires_at']) ?>"><?= $host->escape($this->dt->datetime($lease['expires_at'])) ?></time>
+                    </span>
+                </div>
+                <code class="agentchat-pane__code"><?= $host->escape($lease['repo']) ?></code>
+                <ul class="agentchat-pane__paths">
                     <?php foreach ($lease['paths'] as $path): ?>
-                        <li><code><?= $host->escape($path) ?></code></li>
+                        <li><code class="agentchat-pane__code"><?= $host->escape($path) ?></code></li>
                     <?php endforeach ?>
                 </ul>
             </li>

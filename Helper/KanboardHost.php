@@ -45,7 +45,8 @@ class KanboardHost extends Base implements HostAdapter
 
     /**
      * The kit's stylesheet and AgentChat's, the kit's scripts (htmx, then its SSE extension,
-     * which needs the htmx global, then chatparts.js) and the htmx-config meta, for the page
+     * which needs the htmx global, then chatparts.js), AgentChat's own script (the room's height,
+     * the task drawer's focus) and the htmx-config meta, for the page
      * being rendered: the chat page, or a task page that shows the drawer button. Called while
      * the page's content renders, which Kanboard does before its layout.
      */
@@ -59,6 +60,7 @@ class KanboardHost extends Base implements HostAdapter
         foreach (['htmx.min.js', 'htmx-ext-sse.js', 'chatparts.js'] as $file) {
             $this->hook->on('template:layout:js', ['template' => self::ASSET_DIR.$file]);
         }
+        $this->hook->on('template:layout:js', ['template' => 'plugins/AgentChat/Assets/agentchat.js']);
         $this->hook->on('template:layout:head', ['template' => 'AgentChat:layout/htmx-meta']);
     }
 

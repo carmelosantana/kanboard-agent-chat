@@ -25,8 +25,8 @@ ob_start();
      data-action-error="<?= e('Could not update this session.') ?>"
      data-skills-url="<?= $this->url->href('PanelController', 'skills', ['plugin' => 'AgentChat', 'project_id' => $project['id']]) ?>"
      data-skills-label="<?= e('Skills') ?>">
-    <button type="button" class="btn" data-panel-toggle aria-expanded="false" aria-controls="cp-drawer" hidden><?= e('Room panels') ?></button>
-    <div data-panel-drawer hidden>
+    <button type="button" class="btn agentchat-panels__toggle" data-panel-toggle aria-expanded="false" aria-controls="cp-drawer" hidden><i class="fa fa-columns" aria-hidden="true"></i><?= e('Room panels') ?></button>
+    <div class="agentchat-panels__pane" data-panel-drawer hidden>
         <?= new Drawer($host, t('Room panels'), '', $body) ?>
     </div>
 </div>

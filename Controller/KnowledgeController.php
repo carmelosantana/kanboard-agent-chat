@@ -27,6 +27,8 @@ class KnowledgeController extends BaseController
         }
         $project = $this->projectModel->getById((int) $doc['project_id']);
         $url = (string) $doc['url'];
+        // The page's own layout only: the chat kit is not on this page.
+        $this->hook->on('template:layout:css', ['template' => 'plugins/AgentChat/Assets/agentchat.css']);
 
         $this->response->html($this->helper->layout->app('AgentChat:knowledge/show', [
             'title' => $project['name'].' &gt; '.$doc['title'], // the layout escapes it

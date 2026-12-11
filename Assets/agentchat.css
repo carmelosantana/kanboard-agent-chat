@@ -1,64 +1,8 @@
-/* The chat page (thread and composer beside the People/Agents/Bots rail) and the task page's
-   drawer. Loaded on the chat page, and on a task page that shows "Ask the bot". */
-.agentchat-room {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 240px;
-  height: calc(100vh - 140px);
-  min-height: 360px;
-}
-.agentchat-room__main {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  padding: 0 12px 12px 0;
-}
-.agentchat-room__main .cp-thread { flex: 1 1 auto; }
-.agentchat-people { display: flex; flex-direction: column; min-height: 0; }
-.agentchat-people__rail { display: flex; flex: 1 1 auto; min-height: 0; }
-.agentchat-people__rail .cp-rail { flex: 1 1 auto; }
-/* The toggle exists for small screens only: out of the layout and the tab order elsewhere. */
-.agentchat-people__toggle,
-.agentchat-people__button { display: none; }
-@media (max-width: 768px) {
-  .agentchat-room { grid-template-columns: 1fr; height: auto; }
-  .agentchat-room__main { height: 70vh; padding-right: 0; }
-  .agentchat-room .cp-rail { border-left: 0; }
-  .agentchat-people { order: -1; margin-bottom: 8px; }
-  /* Visually hidden but focusable; its label is the visible button. */
-  .agentchat-people__toggle { display: block; position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
-  .agentchat-people__button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    align-self: flex-start;
-    min-height: 44px;
-    padding: 0 14px;
-    border: 1px solid var(--cp-border, currentColor);
-    border-radius: 8px;
-    background: var(--cp-surface, Canvas);
-    color: var(--cp-text, CanvasText);
-    cursor: pointer;
-  }
-  .agentchat-people__toggle:focus-visible + .agentchat-people__button { outline: 2px solid var(--cp-accent, Highlight); outline-offset: 2px; }
-  .agentchat-people__toggle:checked + .agentchat-people__button { background: var(--cp-hover, transparent); }
-  .agentchat-people__toggle:not(:checked) ~ .agentchat-people__rail { display: none; }
-}
-
-/* The task drawer's "Share to room", under its composer. */
-.agentchat-share { display: flex; justify-content: flex-end; margin-top: 8px; }
-.agentchat-share__button {
-  min-height: 36px;
-  padding: 0 14px;
-  border: 1px solid var(--cp-border, currentColor);
-  border-radius: 8px;
-  background: var(--cp-surface, Canvas);
-  color: var(--cp-text, CanvasText);
-  cursor: pointer;
-}
-.agentchat-share__button:hover { background: var(--cp-hover, transparent); }
-.cp-drawer .cp-thread { flex: 1 1 auto; min-height: 0; }
-.cp-drawer .cp-box { margin-top: 8px; }
+/* AgentChat's pages over the chat kit (vendor-chatparts): the room (thread, composer, members
+   rail, room panels), the task page's drawer and the knowledge page. Loaded on the chat page,
+   on a task page that shows "Ask the bot", and on a knowledge page.
+   Colours are the kit's --cp-* palette, which Harbor's tokens fill below; nothing here names a
+   colour of its own. */
 
 /* Harbor's preset takes precedence over chatparts' OS and forced-dark palettes. */
 html[class*="preset-"],
@@ -82,26 +26,590 @@ html[class*="preset-"] .cp-dark {
   --cp-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, .12));
 }
 
-/* Room panels (Presence, Tasks, Leases, Team): a right-hand drawer, a bottom drawer on phones.
-   Colours come from the palette above so the drawer follows light and dark. */
-.agentchat-panels { display: flex; justify-content: flex-end; }
-.agentchat-panels__tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.agentchat-panels__panel { overflow-wrap: anywhere; }
-.agentchat-panels .cp-drawer {
-  background-color: var(--cp-surface, Canvas);
+/* One scale for everything below: Harbor's --radius-md (6px) and --radius-lg (8px) for controls,
+   --radius-lg + 4px for cards and popovers, 32px controls (40px on small screens). */
+
+/* ---- Room: the page's grid ----------------------------------------------------------- */
+
+/* The room fills the viewport below the page's own header and the thread scrolls inside it.
+   agentchat.js measures where the shell starts (--agentchat-top) and what the page keeps clear
+   at the bottom (--agentchat-bottom: its bottom padding, which is Harbor's phone tab bar); the
+   values here are for a page without that script. */
+.agentchat-shell {
+  --agentchat-bottom: max(12px, calc(var(--tab-bar-h, 0px) + env(safe-area-inset-bottom, 0px) + 8px));
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "main side"
+    "main tools";
+  gap: 12px 16px;
+  box-sizing: border-box;
+  height: calc(100vh - var(--agentchat-top, 11rem) - var(--agentchat-bottom, 12px));
+  height: calc(100dvh - var(--agentchat-top, 11rem) - var(--agentchat-bottom, 12px));
+  min-height: 20rem;
   color: var(--cp-text, CanvasText);
-  border-color: var(--cp-border, currentColor);
+  font-size: 14px;
+  line-height: 1.5;
 }
-.agentchat-panels .cp-drawer__header { background-color: var(--cp-panel, Canvas); border-color: var(--cp-border, currentColor); }
-.agentchat-panels .cp-drawer__close { color: var(--cp-muted, GrayText); }
+.agentchat-room { display: contents; }
+.agentchat-room__main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+/* Harbor's dock floats at the bottom centre, over where the composer ends: the thread column
+   ends above it. agentchat.js measures how far the dock reaches into the room (--agentchat-dock,
+   0 when the page already keeps it clear); without the script, the dock's own size: 1rem off
+   the bottom, one control and its padding tall. */
+@media (min-width: 641px) {
+  :root:has([data-slot="dock"]) .agentchat-room__main { padding-bottom: var(--agentchat-dock, 3.625rem); }
+}
+
+/* ---- Thread -------------------------------------------------------------------------- */
+
+/* Harbor's chat kit caps a thread's height and scrolls it; here the room owns the height and
+   the kit's conversation scrolls. */
+.agentchat-room__main .cp-thread,
+.cp-drawer .cp-thread {
+  flex: 1 1 auto;
+  gap: 0;
+  min-height: 0;
+  max-block-size: none;
+  padding: 0;
+  overflow: visible;
+  font-size: 14px;
+  line-height: 1.55;
+}
+/* Few messages sit at the bottom, above the composer. */
+.cp-thread .cp-conversation {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 4px 4px;
+  scrollbar-width: thin;
+}
+.cp-thread .cp-conversation > :first-child { margin-top: auto; }
+
+.cp-thread .cp-msg {
+  align-self: center;
+  justify-items: stretch;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 0 12px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  max-inline-size: 800px;
+  margin: 0;
+  padding: 8px 0;
+}
+.cp-thread .cp-msg.cp-msg--system { grid-template-columns: minmax(0, 1fr); }
+/* Kanboard styles every <header> as the page's (padding, rule, background). */
+.cp-thread .cp-msg__meta {
+  gap: 8px;
+  min-height: 20px;
+  margin: 0 0 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.cp-thread .cp-msg__name { font-size: 14px; font-weight: 600; line-height: 20px; }
+.cp-thread .cp-msg--agent .cp-msg__name,
+.cp-thread .cp-msg--bot .cp-msg__name { font-size: 13px; }
+.cp-thread .cp-msg__time { font-size: 12px; line-height: 20px; }
+.cp-thread .cp-msg__action { width: 24px; height: 24px; margin: -2px 0; border-radius: var(--radius-md, 6px); }
+.cp-thread .cp-msg__action .cp-icon { width: 14px; height: 14px; }
+.cp-thread .cp-avatar { width: 32px; height: 32px; font-size: 12px; }
+.cp-avatar.cp-avatar--bot { background: var(--cp-text, CanvasText); color: var(--cp-surface, Canvas); box-shadow: none; }
+
+.cp-badge,
+.agentchat-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-md, 6px);
+  background: var(--cp-inline-code, transparent);
+  color: var(--cp-muted, GrayText);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 18px;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.cp-thread .cp-response code { padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+.cp-thread .cp-response pre {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg, 8px);
+  background: var(--cp-inline-code, transparent);
+  color: inherit;
+  font-size: 12.5px;
+}
+.cp-thread .cp-response pre code { padding: 0; }
+.cp-thread .cp-file { border-radius: var(--radius-lg, 8px); }
+.cp-thread .cp-file:is(:hover, :focus-visible) { border-color: var(--ring, var(--cp-muted, GrayText)); text-decoration: none; }
+.cp-thread .cp-reasoning,
+.cp-thread .cp-tools { border-radius: var(--radius-lg, 8px); }
+
+.cp-thread .cp-jump {
+  bottom: 8px;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--cp-border, currentColor);
+  background: var(--cp-panel, Canvas);
+  color: var(--cp-text, CanvasText);
+  box-shadow: var(--shadow-sm, none);
+}
+
+/* The kit's notice is a left-barred strip with a shadow; here it is a quiet outlined line. */
+.agentchat-shell .cp-notice,
+.cp-drawer .cp-notice {
+  align-items: center;
+  align-self: center;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--cp-border, currentColor);
+  border-radius: var(--radius-lg, 8px);
+  background: var(--cp-panel, Canvas);
+  box-shadow: none;
+  color: var(--cp-muted, GrayText);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.agentchat-shell .cp-notice .cp-icon,
+.cp-drawer .cp-notice .cp-icon { margin-top: 0; }
+.cp-conversation > .cp-notice { margin-bottom: 8px; }
+
+/* ---- Empty thread -------------------------------------------------------------------- */
+
+/* The empty state takes the thread's place until the first message lands in the conversation. */
+.agentchat-empty {
+  display: none;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+  padding: 16px;
+  color: var(--cp-muted, GrayText);
+  text-align: center;
+}
+.agentchat-empty .fa {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 8px;
+  border-radius: calc(var(--radius-lg, 8px) + 4px);
+  background: var(--cp-inline-code, transparent);
+  font-size: 18px;
+}
+.agentchat-empty__title { margin: 0; color: var(--cp-text, CanvasText); font-size: 14px; font-weight: 600; }
+.agentchat-empty__hint { max-width: 40ch; margin: 0; font-size: 13px; line-height: 1.45; }
+:is(.agentchat-room__main, .cp-drawer__body):has(.cp-conversation:empty) > .agentchat-empty { display: flex; }
+:is(.agentchat-room__main, .cp-drawer__body):has(.cp-conversation:empty) > .cp-thread { flex: 0 0 auto; }
+
+/* ---- Composer ------------------------------------------------------------------------ */
+
+/* The wrapper anchors the @ list, which opens above the composer. */
+.agentchat-composer {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+}
+.agentchat-composer .cp-box,
+.cp-drawer .cp-box {
+  max-width: none;
+  margin: 0;
+  padding: 8px 8px 8px 12px;
+  border-radius: calc(var(--radius-lg, 8px) + 4px);
+  box-shadow: none;
+}
+.agentchat-composer .cp-box:focus-within,
+.cp-drawer .cp-box:focus-within { border-color: var(--ring, var(--cp-muted, GrayText)); }
+/* Harbor and Kanboard give every textarea a field's border, surface and minimum height. */
+:root .cp-box textarea.cp-box__input {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  max-block-size: 12.5rem;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: none;
+}
+:root .cp-box textarea.cp-box__input:focus { border: 0; box-shadow: none; }
+/* A long placeholder stays on one line, so an empty composer is one line tall on a phone too. */
+.cp-box .cp-box__input::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-box .cp-controls { margin-top: 4px; }
+.cp-box .cp-ctl,
+.cp-box .cp-send { height: 32px; border-radius: var(--radius-lg, 8px); }
+.cp-box .cp-ctl { min-width: 32px; }
+.cp-box .cp-send { width: 32px; }
+.cp-box .cp-thumb { border-radius: var(--radius-lg, 8px); }
+.cp-box .cp-thumb__img { border-radius: calc(var(--radius-lg, 8px) - 1px); }
+
+/* The @ list, the skills list and the context popover: one popover look. */
+.agentchat-composer .cp-mention,
+.agentchat-composer .cp-context__pop,
+.cp-drawer .cp-context__pop {
+  border-radius: calc(var(--radius-lg, 8px) + 4px);
+  background: var(--popover, var(--cp-panel, Canvas));
+  font-size: 13px;
+}
+.agentchat-composer .cp-mention { left: 0; }
+.agentchat-composer .cp-mention__item { min-height: 32px; box-sizing: border-box; border-radius: var(--radius-md, 6px); }
+.agentchat-composer .cp-mention__item[aria-selected="true"] { background: var(--cp-hover, transparent); }
+.cp-box .cp-context__total { margin-top: 10px; padding-top: 0; border-top: 0; }
+
+/* ---- Members rail -------------------------------------------------------------------- */
+
+.agentchat-people { grid-area: side; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.agentchat-people__rail { display: flex; flex: 1 1 auto; min-height: 0; }
+.agentchat-people__rail .cp-rail {
+  flex: 1 1 auto;
+  gap: 16px;
+  min-width: 0;
+  padding: 12px 8px;
+  overflow-y: auto;
+  border: 1px solid var(--cp-border, currentColor);
+  border-radius: calc(var(--radius-lg, 8px) + 4px);
+  background: transparent;
+  scrollbar-width: thin;
+}
+.agentchat-people__rail .cp-rail__heading {
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 20px;
+  text-transform: none;
+}
+.agentchat-people__rail .cp-rail__count { padding: 0; background: none; font-size: 12px; font-weight: 400; }
+.agentchat-people__rail .cp-rail__item {
+  gap: 8px;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border-radius: var(--radius-md, 6px);
+  font-size: 13px;
+}
+.agentchat-people__rail .cp-rail__item .cp-avatar { width: 24px; height: 24px; font-size: 10px; }
+/* The group's heading already says Agents or Bots. */
+.agentchat-people__rail .cp-badge { display: none; }
+/* The toggle exists for small screens only: out of the layout and the tab order elsewhere. */
+.agentchat-people__toggle,
+.agentchat-people__button { display: none; }
+
+/* ---- Room panels (Presence, Tasks, Leases, Team) ------------------------------------- */
+
+/* The toggle sits under the rail; the open pane takes the rail's place and is wider. On small
+   screens it is a sheet from the bottom (below). */
+.agentchat-panels { display: contents; }
+:root .agentchat-panels__toggle {
+  grid-area: tools;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-lg, 8px);
+  box-shadow: none;
+  font-size: 13px;
+}
+:root .agentchat-panels__toggle[hidden] { display: none; }
+:root .agentchat-panels__toggle[aria-expanded="true"] { background: var(--cp-hover, transparent); }
+.agentchat-panels__pane { grid-area: side; z-index: 1; display: flex; min-width: 0; min-height: 0; }
+.agentchat-panels__pane[hidden] { display: none; }
+.agentchat-panels .cp-drawer {
+  position: static;
+  z-index: auto;
+  flex: 1 1 auto;
+  width: auto;
+  max-width: none;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--cp-border, currentColor);
+  border-radius: calc(var(--radius-lg, 8px) + 4px);
+  background-color: var(--cp-surface, Canvas);
+  box-shadow: none;
+  color: var(--cp-text, CanvasText);
+}
+@media (min-width: 769px) {
+  .agentchat-shell:has(.agentchat-panels__pane:not([hidden])) { grid-template-columns: minmax(0, 1fr) 340px; }
+  .agentchat-shell:has(.agentchat-panels__pane:not([hidden])) .agentchat-people { display: none; }
+}
+.agentchat-panels__panel { overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
+.agentchat-panels__panel[aria-busy="true"] { color: var(--cp-muted, GrayText); }
+
+/* The four tabs are one segmented control. */
+.agentchat-panels__tabs {
+  display: flex;
+  gap: 2px;
+  margin: 0 0 12px;
+  padding: 3px;
+  border-radius: var(--radius-lg, 8px);
+  background: var(--cp-inline-code, transparent);
+}
+:root .agentchat-panels__tabs [role="tab"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  box-sizing: border-box;
+  margin: 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  box-shadow: none;
+  color: var(--cp-muted, GrayText);
+  font-size: 13px;
+}
+:root .agentchat-panels__tabs [role="tab"]:hover { color: var(--cp-text, CanvasText); }
+:root .agentchat-panels__tabs [role="tab"][aria-selected="true"] {
+  background: var(--cp-panel, Canvas);
+  box-shadow: var(--shadow-xs, none);
+  color: var(--cp-text, CanvasText);
+}
+
 /* Kanboard's h2/h3 carry a fixed dark grey that disappears on the dark drawer. */
 .agentchat-panels .cp-drawer__title,
 .agentchat-panels h3 { color: var(--cp-text, CanvasText); }
+.agentchat-panels .agentchat-pane__heading {
+  margin: 16px 0 8px;
+  color: var(--cp-muted, GrayText);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 20px;
+}
+.agentchat-panels .agentchat-pane__heading:first-child { margin-top: 0; }
+.agentchat-panels__panel .agentchat-pane__list,
+.agentchat-panels__panel .agentchat-pane__paths {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agentchat-panels__panel .agentchat-pane__paths { gap: 4px; }
+.agentchat-pane__item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg, 8px);
+  background: var(--cp-panel, Canvas);
+}
+.agentchat-pane__who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.agentchat-pane__who .cp-avatar { width: 24px; height: 24px; font-size: 10px; }
+.agentchat-pane__meta { color: var(--cp-muted, GrayText); font-size: 12px; }
+.agentchat-panels__panel .agentchat-pane__code {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.agentchat-panels__panel .agentchat-pane__text { margin: 0; }
+.agentchat-pane__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 0; }
+.agentchat-pane__actions [role="status"]:empty { display: none; }
+.agentchat-pane__actions [role="status"] { color: var(--cp-error, currentColor); font-size: 12px; }
+:root .agentchat-pane__actions .btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md, 6px);
+  box-shadow: none;
+  font-size: 12px;
+}
+.agentchat-panels__panel .agentchat-pane__empty {
+  margin: 0;
+  padding: 16px 12px;
+  border: 1px dashed var(--cp-border, currentColor);
+  border-radius: var(--radius-lg, 8px);
+  color: var(--cp-muted, GrayText);
+  text-align: center;
+}
+
+/* ---- Drawers: the room panels' and the task page's "Ask the bot" ---------------------- */
+
+.cp-drawer { box-shadow: var(--cp-shadow, none); font-size: 14px; }
+/* Kanboard styles every <header> as the page's; the title and the body are set apart by space. */
+.cp-drawer .cp-drawer__header {
+  margin: 0;
+  padding: 12px 12px 4px 16px;
+  border-bottom: 0;
+  background: transparent;
+}
+.cp-drawer .cp-drawer__title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--cp-text, CanvasText);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 20px;
+}
+.cp-drawer .cp-drawer__subtitle { margin: 0; line-height: 18px; }
+.cp-drawer .cp-drawer__close { width: 32px; height: 32px; border-radius: var(--radius-lg, 8px); }
+.cp-drawer .cp-drawer__close .cp-icon { width: 16px; height: 16px; }
+.cp-drawer .cp-drawer__body { gap: 12px; padding: 8px 16px 16px; scrollbar-width: thin; }
+.cp-drawer .cp-msg { grid-template-columns: 28px minmax(0, 1fr); gap: 0 10px; }
+.cp-drawer .cp-thread .cp-avatar { width: 28px; height: 28px; font-size: 11px; }
+
+/* The task drawer's "Share to room", under its composer. */
+.agentchat-share { display: flex; justify-content: flex-end; margin: -4px 0 0; }
+.agentchat-share__button {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--cp-border, currentColor);
+  border-radius: var(--radius-lg, 8px);
+  background: transparent;
+  color: var(--cp-text, CanvasText);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.agentchat-share__button:hover { background: var(--cp-hover, transparent); }
+
+/* ---- Small screens -------------------------------------------------------------------- */
+
 @media (max-width: 768px) {
-  .agentchat-panels .cp-drawer {
-    top: auto;
-    width: 100%;
-    max-height: 70dvh;
-    border-top: 1px solid var(--cp-border, currentColor);
+  /* A toolbar (People, Room panels), then the thread and the composer; the rail drops over the
+     thread from the People button, which is a checkbox and its label, so it needs no script. */
+  .agentchat-shell {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "people tools"
+      "main main";
+    gap: 8px;
   }
+  .agentchat-people { display: contents; }
+  /* Visually hidden but focusable; its label is the visible button. Harbor draws every checkbox. */
+  :root .agentchat-people .agentchat-people__toggle {
+    display: block;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    border: 0;
+    box-shadow: none;
+    opacity: 0;
+  }
+  .agentchat-people__button {
+    grid-area: people;
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 40px;
+    margin: 0;
+    padding: 0 12px;
+    border: 1px solid var(--cp-border, currentColor);
+    border-radius: var(--radius-lg, 8px);
+    background: var(--cp-panel, Canvas);
+    color: var(--cp-text, CanvasText);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .agentchat-people__toggle:focus-visible + .agentchat-people__button { outline: 2px solid var(--cp-accent, Highlight); outline-offset: 2px; }
+  .agentchat-people__toggle:checked + .agentchat-people__button { background: var(--cp-hover, transparent); }
+  .agentchat-people__rail {
+    position: absolute;
+    top: 48px;
+    right: 0;
+    left: 0;
+    z-index: 5;
+    max-height: calc(100% - 56px);
+  }
+  .agentchat-people__rail .cp-rail { background: var(--popover, var(--cp-panel, Canvas)); box-shadow: var(--cp-shadow, none); }
+  .agentchat-people__toggle:not(:checked) ~ .agentchat-people__rail { display: none; }
+
+  :root .agentchat-panels__toggle { justify-self: end; height: 40px; }
+  .agentchat-panels__pane {
+    position: fixed;
+    right: 0;
+    bottom: calc(var(--tab-bar-h, 0px) + env(safe-area-inset-bottom, 0px));
+    left: 0;
+    z-index: 30;
+    max-height: 70dvh;
+  }
+  .agentchat-panels .cp-drawer {
+    border-width: 1px 0 0;
+    border-radius: calc(var(--radius-lg, 8px) + 4px) calc(var(--radius-lg, 8px) + 4px) 0 0;
+    box-shadow: var(--cp-shadow, none);
+  }
+
+  /* 16px keeps iOS from zooming on focus; bigger targets for fingers. */
+  :root .cp-box textarea.cp-box__input { font-size: 16px; }
+  .cp-box .cp-box__input::placeholder { font-size: 14px; }
+  .cp-box .cp-ctl,
+  .cp-box .cp-send { height: 40px; }
+  .cp-box .cp-ctl { min-width: 40px; }
+  .cp-box .cp-send { width: 40px; }
+  .cp-drawer .cp-drawer__close { width: 40px; height: 40px; }
+  .agentchat-share__button { height: 40px; }
+  :root .agentchat-panels__tabs [role="tab"] { height: 36px; }
+  :root .agentchat-pane__actions .btn { height: 36px; }
+  /* The task drawer covers the screen, the phone's home indicator included. */
+  .cp-drawer .cp-drawer__body { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ---- Knowledge page -------------------------------------------------------------------- */
+
+.agentchat-knowledge { max-width: 760px; }
+.agentchat-knowledge__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 0 0 20px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.agentchat-knowledge__meta > div { display: flex; gap: 6px; min-width: 0; }
+.agentchat-knowledge__meta dt { margin: 0; color: var(--cp-muted, GrayText); font-weight: 400; }
+.agentchat-knowledge__meta dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.agentchat-knowledge__body { overflow-wrap: anywhere; line-height: 1.6; }
+
+@media (prefers-reduced-motion: reduce) {
+  .agentchat-shell * { scroll-behavior: auto; }
 }

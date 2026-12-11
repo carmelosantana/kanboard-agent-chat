@@ -4,6 +4,14 @@
 $taskId = (int) $task['id'];
 $body = (string) new \ChatParts\View\Conversation($host, $messages, '', 0);
 if ($canAsk) {
+    if ($messages === []) {
+        // Shown while the thread is empty (CSS); the first message hides it.
+        $body .= '<div class="agentchat-empty">'
+            .'<i class="fa fa-comments-o" aria-hidden="true"></i>'
+            .'<p class="agentchat-empty__title">'.$host->escape($host->t('Ask about this task')).'</p>'
+            .'<p class="agentchat-empty__hint">'.$host->escape($host->t('The bot reads the task, its comments and the project. Only you see this thread until you share it.')).'</p>'
+            .'</div>';
+    }
     $body .= new \ChatParts\View\Composer($host, $host->url('drawer_send', ['task_id' => $taskId]), [
         'placeholder' => $host->t('Ask the bot about this task'),
         'allowImages' => $canPost,

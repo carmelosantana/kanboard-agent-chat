@@ -2,18 +2,19 @@
 
 use ChatParts\Model\Participant;
 use ChatParts\View\Avatar;
-use ChatParts\View\Notice;
 ?>
 
 <?php if ($agents === []): ?>
-    <?= new Notice($host, 'info', t('No agents on the roster.')) ?>
+    <p class="agentchat-pane__empty"><?= e('No agents on the roster.') ?></p>
 <?php else: ?>
-    <ul class="cp-rail__list">
+    <ul class="agentchat-pane__list">
         <?php foreach ($agents as $id => $agent): ?>
-            <li class="cp-rail__item">
-                <?= new Avatar($host, new Participant('agent', (string) $id, $agent['username'])) ?>
-                <strong><?= $host->escape($agent['username']) ?></strong>
-                <span><?= $host->escape($agent['kind']) ?></span>
+            <li class="agentchat-pane__item">
+                <div class="agentchat-pane__who">
+                    <?= new Avatar($host, new Participant('agent', (string) $id, $agent['username'])) ?>
+                    <strong><?= $host->escape($agent['username']) ?></strong>
+                    <span class="agentchat-tag"><?= $host->escape($agent['kind']) ?></span>
+                </div>
             </li>
         <?php endforeach ?>
     </ul>

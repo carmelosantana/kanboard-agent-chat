@@ -109,7 +109,8 @@
   }
 
   select(tabs.find(tab => tab.id === saved?.tab) ?? tabs[0]);
-  setOpen(saved?.open === true);
+  // On a small screen the panels are a sheet over the thread: it opens on a tap, not on every visit.
+  setOpen(saved?.open === true && !window.matchMedia('(max-width: 768px)').matches);
   toggle.hidden = false;
 
   drawer.addEventListener('submit', async event => {

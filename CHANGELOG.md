@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 — 2026-12-11
+
+- A file chip in a message answers hover with its border instead of an underline.
+- The chat room fills the window: the thread scrolls on its own, the composer stays at the bottom,
+  and the room ends above Harbor's dock and phone tab bar instead of under them. Few messages sit
+  at the bottom, above the composer, and an empty room or drawer says what to do.
+- Typing `@` in the room's composer lists who can be mentioned: the project bot (when you may ask
+  it), agents and people. Arrow keys, Enter, Tab or a click pick a name.
+- Room panels open beside the thread, in place of the members rail, instead of over the page and
+  its header; on a phone they are a sheet above the tab bar and no longer reopen on every visit.
+  Sessions, leases, ring tasks and the team are lists of rows with tags.
+- The task page's "Ask the bot" drawer keeps its composer at the bottom, takes the keyboard focus
+  when it opens and closes on Escape from the composer. Hovering it no longer highlights the
+  sidebar's "Ask the bot" entry.
+- On a phone the People button no longer shows a stray checkbox, and the rail drops over the
+  thread instead of pushing the composer off the screen.
+- Messages, the composer, notices, the rail and the knowledge page follow Harbor's tokens with one
+  radius scale, 32px controls and no rules between rows.
+
 ## 0.5.1 — 2026-12-03
 
 - The doorbell answers a wake after one Kanboard request instead of two: it reads the inbox first and

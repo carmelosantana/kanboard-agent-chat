@@ -263,7 +263,7 @@ class DrawerControllerTest extends Base
         $this->loginAs($this->member);
         $this->assertStringContainsString('Ask the bot', $this->sidebar());
         $this->sidebar();
-        $this->assertSame(['plugins/AgentChat/vendor-chatparts/assets/htmx.min.js', 'plugins/AgentChat/vendor-chatparts/assets/htmx-ext-sse.js', 'plugins/AgentChat/vendor-chatparts/assets/chatparts.js'], array_column($this->container['hook']->getListeners('template:layout:js'), 'template'), 'the button loads the kit on the task page, once');
+        $this->assertSame(['plugins/AgentChat/vendor-chatparts/assets/htmx.min.js', 'plugins/AgentChat/vendor-chatparts/assets/htmx-ext-sse.js', 'plugins/AgentChat/vendor-chatparts/assets/chatparts.js', 'plugins/AgentChat/Assets/agentchat.js'], array_column($this->container['hook']->getListeners('template:layout:js'), 'template'), 'the button loads the kit on the task page, once');
 
         $this->loginAs($this->viewer);
         $this->assertStringNotContainsString('Ask the bot', $this->sidebar(), 'a viewer cannot ask');
