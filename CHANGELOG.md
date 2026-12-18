@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 — 2026-12-18
+
+- A migration replayed by a second first request after install no longer fails ("duplicate column name: project_id") or drops the leases taken since. On MySQL, re-creating an existing index no longer fails either.
+
 ## 0.6.0 — 2026-12-11
 
 - A file chip in a message answers hover with its border instead of an underline.
