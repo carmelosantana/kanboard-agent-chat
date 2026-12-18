@@ -103,8 +103,8 @@ function version_1($pdo)
 // per-user hourly and concurrency limits (asked_by, started_at). They run on every poll.
 function version_2($pdo)
 {
-    $pdo->exec('CREATE INDEX agentchat_runs_status_idx ON agentchat_runs(status, started_at)');
-    $pdo->exec('CREATE INDEX agentchat_runs_asker_idx ON agentchat_runs(asked_by, started_at)');
+    create_index($pdo, 'agentchat_runs', 'agentchat_runs_status_idx', 'status, started_at');
+    create_index($pdo, 'agentchat_runs', 'agentchat_runs_asker_idx', 'asked_by, started_at');
 }
 
 // A delivery owns its acknowledgment and, for a lead mention, its reply task.
@@ -191,10 +191,14 @@ function version_6($pdo)
 function version_7($pdo)
 {
     // Leases belong to a project. Rows from before v7 have none and last an hour at most, so they go.
-    $pdo->exec('DELETE FROM agentchat_leases');
-    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL,
-        ADD CONSTRAINT agentchat_leases_project_fk FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
-        ADD KEY agentchat_leases_holder_idx (user_id, released_at, expires_at)');
+    // Two first requests can both run this (the schema runner takes no lock): a replay finds the column and
+    // keeps the leases taken since.
+    if (!has_column($pdo, 'agentchat_leases', 'project_id')) {
+        $pdo->exec('DELETE FROM agentchat_leases');
+        $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL,
+            ADD CONSTRAINT agentchat_leases_project_fk FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            ADD KEY agentchat_leases_holder_idx (user_id, released_at, expires_at)');
+    }
 }
 
 function version_8($pdo)
@@ -209,6 +213,25 @@ function version_8($pdo)
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
     ) ENGINE=InnoDB CHARSET=utf8mb4');
-    $pdo->exec('CREATE INDEX agentchat_session_projects_seen_idx ON agentchat_session_projects(project_id, last_seen)');
+    create_index($pdo, 'agentchat_session_projects', 'agentchat_session_projects_seen_idx', 'project_id, last_seen');
     $pdo->exec('DROP TABLE IF EXISTS agentchat_sessions');
+}
+
+// Whether a migration already ran, so a replay of it is a no-op: MySQL has no ADD COLUMN IF NOT EXISTS
+// and no CREATE INDEX IF NOT EXISTS.
+function has_column($pdo, string $table, string $column): bool
+{
+    $st = $pdo->prepare('SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
+    $st->execute([$table, $column]);
+
+    return $st->fetchColumn() !== false;
+}
+
+function create_index($pdo, string $table, string $index, string $columns): void
+{
+    $st = $pdo->prepare('SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?');
+    $st->execute([$table, $index]);
+    if ($st->fetchColumn() === false) {
+        $pdo->exec("CREATE INDEX $index ON $table($columns)");
+    }
 }

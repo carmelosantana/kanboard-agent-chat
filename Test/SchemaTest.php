@@ -113,6 +113,27 @@ class SchemaTest extends Base
         $this->assertSame('Chat', $db->table('agentchat_rooms')->eq('id', $roomId)->findOneColumn('name'));
     }
 
+    public function testRerunningEveryVersionOnAMigratedSchemaIsANoOp(): void
+    {
+        // Two first requests after install can both start from version 0 (Kanboard's schema runner takes no
+        // lock), so the later one replays migrations the first already committed. A replay must not fail
+        // ("duplicate column name: project_id") or lose rows.
+        $pdo = $this->container['db']->getConnection();
+        $last = \Kanboard\Plugin\AgentChat\Schema\VERSION;
+        for ($v = 2; $v <= $last; $v++) {
+            ('\\Kanboard\\Plugin\\AgentChat\\Schema\\version_'.$v)($pdo);
+        }
+        $lease = ['user_id' => 1, 'project_id' => 1, 'repo' => 'acme/web', 'paths' => '[]', 'reason' => 'edit',
+            'created_at' => 1, 'expires_at' => PHP_INT_MAX];
+        $this->assertTrue($this->container['db']->table('agentchat_leases')->insert($lease));
+
+        for ($v = 1; $v <= $last; $v++) {
+            ('\\Kanboard\\Plugin\\AgentChat\\Schema\\version_'.$v)($pdo);
+        }
+
+        $this->assertSame(1, $this->container['db']->table('agentchat_leases')->eq('project_id', 1)->count());
+    }
+
     public function testOneProjectRoomPerProjectButOtherKindsAreFree(): void
     {
         $db = $this->container['db'];
