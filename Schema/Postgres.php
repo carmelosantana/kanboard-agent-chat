@@ -175,8 +175,12 @@ function version_6($pdo)
 function version_7($pdo)
 {
     // Leases belong to a project. Rows from before v7 have none and last an hour at most, so they go.
-    $pdo->exec('DELETE FROM agentchat_leases');
-    $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE');
+    // Two first requests can both run this (the schema runner takes no lock): a replay finds the column and
+    // keeps the leases taken since.
+    if (!has_column($pdo, 'agentchat_leases', 'project_id')) {
+        $pdo->exec('DELETE FROM agentchat_leases');
+        $pdo->exec('ALTER TABLE agentchat_leases ADD COLUMN project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE');
+    }
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_leases_holder_idx ON agentchat_leases(user_id, released_at, expires_at)');
 }
 
@@ -194,4 +198,13 @@ function version_8($pdo)
     )');
     $pdo->exec('CREATE INDEX IF NOT EXISTS agentchat_session_projects_seen_idx ON agentchat_session_projects(project_id, last_seen)');
     $pdo->exec('DROP TABLE IF EXISTS agentchat_sessions');
+}
+
+// Whether a migration already ran, so a replay of it is a no-op.
+function has_column($pdo, string $table, string $column): bool
+{
+    $st = $pdo->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?');
+    $st->execute([$table, $column]);
+
+    return $st->fetchColumn() !== false;
 }
