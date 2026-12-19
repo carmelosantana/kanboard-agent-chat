@@ -37,6 +37,7 @@ class KnowledgeModel extends Base
     /**
      * Creates or updates the document under (project, source, external id) and returns its id.
      * Fields: title (required), body, url (http/https), author, occurred_at (unix time), metadata (array).
+     * An update replaces every field; only metadata that was not given keeps its stored value.
      */
     public function upsert(int $projectId, string $source, string $externalId, array $doc): int
     {
@@ -203,7 +204,7 @@ class KnowledgeModel extends Base
         $this->singleLine($externalId, 'external_id', self::MAX_EXTERNAL_ID, true);
     }
 
-    /** @return array{title: string, body: string, url: string, author: string, occurred_at: ?int, metadata: ?string} */
+    /** @return array{title: string, body: string, url: string, author: string, occurred_at: ?int, metadata?: ?string} */
     private function validateDoc(array $doc): array
     {
         if ($unknown = array_diff(array_keys($doc), self::FIELDS)) {
@@ -261,8 +262,7 @@ class KnowledgeModel extends Base
             'url' => $url,
             'author' => $author,
             'occurred_at' => $occurredAt === 0 ? null : $occurredAt,
-            'metadata' => $metadataJson,
-        ];
+        ] + (isset($doc['metadata']) ? ['metadata' => $metadataJson] : []);
     }
 
     /** An absolute http(s) URL with a host and no whitespace, backslash or control characters. */
