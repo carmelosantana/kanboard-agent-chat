@@ -179,10 +179,13 @@ class KnowledgeModel extends Base
             return $text;
         }
         $at = null;
+        // Lower-cased once, and only the text before the best match so far is searched for the next word.
+        $before = mb_strtolower($text, 'UTF-8');
         foreach ($words as $word) {
-            $pos = mb_stripos($text, $word, 0, 'UTF-8');
-            if ($pos !== false && ($at === null || $pos < $at)) {
+            $pos = mb_strpos($before, mb_strtolower($word, 'UTF-8'), 0, 'UTF-8');
+            if ($pos !== false) {
                 $at = $pos;
+                $before = mb_substr($before, 0, $pos, 'UTF-8');
             }
         }
         $start = max(0, ($at ?? 0) - 80);

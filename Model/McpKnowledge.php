@@ -24,7 +24,7 @@ class McpKnowledge extends Base
         if (mb_strlen($query, 'UTF-8') > KnowledgeModel::MAX_QUERY || ! preg_match('/[\p{L}\p{N}_]/u', $query)) {
             throw new InvalidArgumentException('query needs at least one word and is limited to '.KnowledgeModel::MAX_QUERY.' characters.');
         }
-        $limit = $args['limit'] ?? KnowledgeModel::DEFAULT_LIMIT;
+        $limit = (int) ($args['limit'] ?? KnowledgeModel::DEFAULT_LIMIT);
         if ($limit < 1 || $limit > KnowledgeModel::MAX_LIMIT) {
             throw new InvalidArgumentException('limit must be from 1 to '.KnowledgeModel::MAX_LIMIT.'.');
         }
@@ -49,7 +49,7 @@ class McpKnowledge extends Base
     {
         $doc = (new KnowledgeModel($this->container))->getById($args['document_id']);
         $this->assertCanView((int) ($doc['project_id'] ?? 0));
-        $offset = $args['offset'] ?? 0;
+        $offset = (int) min($args['offset'] ?? 0, KnowledgeModel::MAX_BODY);
         if ($offset < 0) {
             throw new InvalidArgumentException('offset must be 0 or more.');
         }

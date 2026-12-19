@@ -217,6 +217,17 @@ class McpKnowledgeTest extends Base
         $this->assertSame(['', null], [$past['body'], $past['next_offset']]);
     }
 
+    /** JSON numbers such as 1.0 pass the tool's schema as integers. Catches: a cut search called complete, a fatal on a huge offset. */
+    public function testWholeNumbersSentAsFloats(): void
+    {
+        $id = $this->stored();
+        $this->stored(['key' => 'second']);
+        $cut = $this->call('viewer', 'searchKnowledge', ['project_id' => $this->project, 'query' => 'marmalade', 'limit' => 1.0]);
+        $this->assertSame([1, true], [count($cut['documents']), $cut['truncated']]);
+        $past = $this->call('viewer', 'getKnowledge', ['document_id' => $id, 'offset' => 1e30]);
+        $this->assertSame(['', null], [$past['body'], $past['next_offset']]);
+    }
+
     /** Catches: a body of exactly one part that promises another. */
     public function testABodyOfExactlyOnePartHasNoNextOffset(): void
     {
