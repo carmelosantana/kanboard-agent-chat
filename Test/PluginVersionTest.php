@@ -10,7 +10,7 @@ class PluginVersionTest extends Base
     public function testVersionsAgree(): void
     {
         $json = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true);
-        $this->assertSame('0.6.1', $json['version']);
+        $this->assertSame('0.7.0', $json['version']);
         $this->assertSame($json['version'], (new Plugin($this->container))->getPluginVersion());
         $this->assertSame('AgentChat', $json['name']);
         $this->assertSame('AgentChat', (new Plugin($this->container))->getPluginName());
@@ -33,6 +33,7 @@ class PluginVersionTest extends Base
             ['plugin' => 'AiConnector', 'min_version' => '1.7.0', 'reason' => 'Project bot answers, and attributes its AI spend for Purser'],
             ['plugin' => 'Agents', 'min_version' => '0.5.0', 'reason' => 'Agent badges'],
             ['plugin' => 'Harbor', 'min_version' => '2.3.0', 'reason' => "settings pages and chat colours follow the suite's design system"],
+            ['plugin' => 'McpServer', 'min_version' => '0.7.0', 'reason' => 'chat and knowledge tools for agents'],
         ], $json['recommends']);
     }
 

@@ -8,6 +8,7 @@ use Kanboard\Plugin\AgentChat\Api\AgentChatRoomProcedure;
 use Kanboard\Plugin\AgentChat\Helper\KanboardHost;
 use Kanboard\Plugin\AgentChat\Model\AccessPolicy;
 use Kanboard\Plugin\AgentChat\Model\AiGate;
+use Kanboard\Plugin\AgentChat\Model\McpKnowledge;
 use Kanboard\Plugin\AgentChat\Model\ProjectModelWithChatFiles;
 
 class Plugin extends Base
@@ -127,10 +128,21 @@ class Plugin extends Base
         $this->container['projectModel'] = static fn ($c) => new ProjectModelWithChatFiles($c);
     }
 
+    /** Handlers behind mcp-tools.json, read by McpServer. Its chat and lease tools are its own. */
+    public function getMcpHandlers(): array
+    {
+        $knowledge = new McpKnowledge($this->container);
+        return [
+            'searchKnowledge' => $knowledge->search(...),
+            'getKnowledge' => $knowledge->get(...),
+            'saveKnowledge' => $knowledge->save(...),
+        ];
+    }
+
     public function getPluginName(): string        { return 'AgentChat'; }
     public function getPluginDescription(): string { return t('Project chat rooms for people and agents, with an AI project bot.'); }
     public function getPluginAuthor(): string      { return 'Carmelo Santana'; }
-    public function getPluginVersion(): string     { return '0.6.1'; }
+    public function getPluginVersion(): string     { return '0.7.0'; }
     public function getPluginHomepage(): string    { return 'https://github.com/carmelosantana/kanboard-agent-chat'; }
     public function getCompatibleVersion(): string { return '>=1.2.47'; }
 }
