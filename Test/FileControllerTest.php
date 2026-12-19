@@ -112,7 +112,7 @@ class FileControllerTest extends Base
 
         $this->assertSame(200, $out['status'], 'viewers see the room\'s images');
         $this->assertSame('image/png', $out['headers']['Content-Type']);
-        $this->assertSame('image/png', (new finfo(FILEINFO_MIME_TYPE))->buffer($out['body']));
+        $this->assertSame('image/png', getimagesizefromstring($out['body'])['mime']);
         $this->assertSame("default-src 'none'; sandbox", $out['headers']['Content-Security-Policy']);
         $this->assertSame('nosniff', $out['headers']['X-Content-Type-Options']);
     }
