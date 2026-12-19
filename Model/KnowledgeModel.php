@@ -37,6 +37,7 @@ class KnowledgeModel extends Base
     /**
      * Creates or updates the document under (project, source, external id) and returns its id.
      * Fields: title (required), body, url (http/https), author, occurred_at (unix time), metadata (array).
+     * An update replaces every field; only metadata that was not given keeps its stored value.
      */
     public function upsert(int $projectId, string $source, string $externalId, array $doc): int
     {
@@ -178,10 +179,13 @@ class KnowledgeModel extends Base
             return $text;
         }
         $at = null;
+        // Lower-cased once, and only the text before the best match so far is searched for the next word.
+        $before = mb_strtolower($text, 'UTF-8');
         foreach ($words as $word) {
-            $pos = mb_stripos($text, $word, 0, 'UTF-8');
-            if ($pos !== false && ($at === null || $pos < $at)) {
+            $pos = mb_strpos($before, mb_strtolower($word, 'UTF-8'), 0, 'UTF-8');
+            if ($pos !== false) {
                 $at = $pos;
+                $before = mb_substr($before, 0, $pos, 'UTF-8');
             }
         }
         $start = max(0, ($at ?? 0) - 80);
@@ -203,7 +207,7 @@ class KnowledgeModel extends Base
         $this->singleLine($externalId, 'external_id', self::MAX_EXTERNAL_ID, true);
     }
 
-    /** @return array{title: string, body: string, url: string, author: string, occurred_at: ?int, metadata: ?string} */
+    /** @return array{title: string, body: string, url: string, author: string, occurred_at: ?int, metadata?: ?string} */
     private function validateDoc(array $doc): array
     {
         if ($unknown = array_diff(array_keys($doc), self::FIELDS)) {
@@ -261,8 +265,7 @@ class KnowledgeModel extends Base
             'url' => $url,
             'author' => $author,
             'occurred_at' => $occurredAt === 0 ? null : $occurredAt,
-            'metadata' => $metadataJson,
-        ];
+        ] + (isset($doc['metadata']) ? ['metadata' => $metadataJson] : []);
     }
 
     /** An absolute http(s) URL with a host and no whitespace, backslash or control characters. */

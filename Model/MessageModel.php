@@ -291,12 +291,15 @@ class MessageModel extends Base
     }
 
     /** The newest $limit room messages (visibility=room) with id < $beforeId, oldest first: the bot's room history. */
-    public function roomBefore(int $roomId, int $beforeId, int $limit = 40): array
+    public function roomBefore(int $roomId, ?int $beforeId, int $limit = 40): array
     {
-        $rows = $this->db->table(self::TABLE)
+        $query = $this->db->table(self::TABLE)
             ->eq('room_id', $roomId)
-            ->eq('visibility', 'room')
-            ->lt('id', $beforeId)
+            ->eq('visibility', 'room');
+        if ($beforeId !== null) {
+            $query->lt('id', $beforeId);
+        }
+        $rows = $query
             ->desc('id')
             ->limit(max(1, min($limit, 200)))
             ->findAll();

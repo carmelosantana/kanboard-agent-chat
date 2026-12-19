@@ -105,7 +105,7 @@ class FileModelTest extends Base
 
         $this->assertSame($bytes, $this->files()->read($row, false));
         $thumb = $this->files()->read($row, true);
-        $this->assertSame('image/png', (new finfo(FILEINFO_MIME_TYPE))->buffer($thumb));
+        $this->assertSame('image/png', getimagesizefromstring($thumb)['mime']);
         $this->assertLessThanOrEqual(250, getimagesizefromstring($thumb)[0]);
     }
 

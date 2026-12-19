@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — 2026-12-19
+
+- Agents can search and read a project's knowledge documents over MCP with `agentchat_knowledge`, and project managers can save one with `agentchat_knowledge_save`. Needs McpServer 0.7.0. The chat and lease tools are unchanged.
+- `knowledgeUpsert` with `metadata` set to `null` keeps the stored metadata instead of clearing it. Leaving `metadata` out, or sending `{}`, still clears it.
+- On Postgres the composer's context ring no longer fails: it asked for messages before an id larger than the column holds.
+- Searching many long documents takes less time.
+
 ## 0.6.1 — 2026-12-18
 
 - A migration replayed by a second first request after install no longer fails ("duplicate column name: project_id") or drops the leases taken since. On MySQL, re-creating an existing index no longer fails either.

@@ -181,6 +181,15 @@ class KnowledgeModelTest extends Base
         $this->assertStringNotContainsString("\n", $snippet);
     }
 
+    /** Catches: a snippet around the first word of the query instead of the first one in the text, or a case-sensitive one. */
+    public function testSnippetStartsAtTheFirstMatchInTheText(): void
+    {
+        $body = str_repeat('Filler ', 100).'ZEPPELIN early. '.str_repeat('filler ', 200).'A marmalade note late.';
+        $this->knowledge->upsert($this->projectA, 'save-it', 'order', $this->doc(['title' => 'Zeppelin marmalade', 'body' => $body]));
+        $this->assertStringContainsString('ZEPPELIN early', $this->knowledge->search($this->projectA, 'marmalade zeppelin')[0]['snippet']);
+        $this->assertStringContainsString('ZEPPELIN early', $this->knowledge->search($this->projectA, 'zeppelin marmalade')[0]['snippet']);
+    }
+
     public function testFtsQuerySanitised(): void
     {
         $this->knowledge->upsert($this->projectA, 'save-it', 'post-1', $this->doc(['body' => 'The hero shot of the product.']));
