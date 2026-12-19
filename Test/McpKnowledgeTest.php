@@ -199,7 +199,7 @@ class McpKnowledgeTest extends Base
     /** Catches: cutting the text on bytes, a lost or repeated character at a part's edge, an endless last part. */
     public function testALongBodyComesBackInPartsThatJoinToTheOriginal(): void
     {
-        $body = str_repeat('marmalade 🍊é ', 45000 / 13).str_repeat('🍊', 45000 % 13);
+        $body = str_repeat('marmalade 🍊é ', intdiv(45000, 13)).str_repeat('🍊', 45000 % 13);
         $this->assertSame(45000, mb_strlen($body));
         $id = $this->stored(['body' => $body]);
 
