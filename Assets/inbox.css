@@ -1,0 +1,104 @@
+/* Harbor supplies the palette when present. Stock Kanboard uses the account theme. */
+.bosun-inbox {
+    color-scheme: light dark;
+    --bi-panel: var(--card, light-dark(#fff, #222934));
+    --bi-text: var(--foreground, light-dark(#171b21, #edf2f8));
+    --bi-muted: var(--muted-foreground, light-dark(#535e6c, #bdc9d6));
+    --bi-line: var(--border, light-dark(#d8dde6, #465261));
+    --bi-link: var(--primary, light-dark(#1d63b8, #97caff));
+    --bi-warn: light-dark(#854e00, #ffce87);
+    --bi-tint: color-mix(in srgb, var(--bi-link) 9%, var(--bi-panel));
+    max-width: 1160px;
+    margin: 1.25rem auto;
+    padding: 0 .6rem 5rem;
+    color: var(--bi-text);
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.bosun-inbox[data-theme="dark"] { color-scheme: dark; }
+.bosun-inbox[data-theme="light"] { color-scheme: light; }
+.bosun-inbox * { box-sizing: border-box; min-width: 0; }
+.bosun-inbox :is(h1, h2, h3) { color: inherit; font-weight: 650; margin: 0; line-height: 1.3; }
+.bosun-inbox h1 { font-size: 1.55rem; }
+.bosun-inbox h2 { font-size: 1.125rem; }
+.bosun-inbox h3 { font-size: 1rem; margin-top: .8rem; }
+.bosun-inbox p { color: var(--bi-muted); margin: .45rem 0 0; }
+.bosun-inbox a { color: var(--bi-link); }
+.bosun-inbox :focus-visible { outline: 2px solid var(--bi-link); outline-offset: 3px; }
+.bosun-grid {
+    display: grid;
+    grid-template-columns: minmax(240px, 27%) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem;
+}
+.bosun-panel {
+    padding: clamp(14px, 2vw, 24px);
+    margin-top: 1rem;
+    background: var(--bi-panel);
+    border: 1px solid var(--bi-line);
+    border-radius: 12px;
+    box-shadow: 0 2px 6px rgb(16 24 40 / 5%);
+}
+.bosun-setup { max-width: 620px; }
+.bosun-row, .bosun-inbox form { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+.bosun-row { justify-content: space-between; }
+.bosun-inbox form { margin: 1rem 0 0; }
+.bosun-inbox .bosun-row form { margin: 0; }
+.bosun-inbox form:has(select) { align-items: end; }
+.bosun-inbox label { flex: 1 1 10rem; margin: 0; font-weight: 600; }
+.bosun-inbox label:has([name="hour"]) { flex: 0 1 7rem; }
+.bosun-inbox :is(button, select) {
+    border: 1px solid var(--bi-line);
+    border-radius: 7px;
+    background-color: var(--bi-panel);
+    color: var(--bi-text);
+    font: inherit;
+    padding: .4rem .75rem;
+    min-height: 38px;
+    cursor: pointer;
+    margin: 0;
+}
+.bosun-inbox select { width: 100%; display: block; margin-top: .3rem; font-weight: 400; }
+.bosun-inbox button:hover { border-color: var(--bi-link); background: var(--bi-tint); }
+.bosun-inbox button.bosun-primary {
+    color: var(--primary-foreground, light-dark(#fff, #132335));
+    background: var(--bi-link);
+    border-color: transparent;
+    font-weight: 600;
+}
+.bosun-inbox button.bosun-primary:hover { filter: brightness(.92); }
+.bosun-inbox .bosun-project, .bosun-add { display: block; margin-top: .8rem; }
+.bosun-inbox .bosun-project {
+    border: 1px solid var(--bi-line);
+    padding: .75rem;
+    border-radius: 8px;
+    color: var(--bi-text);
+    text-decoration: none;
+}
+.bosun-project span { display: block; font-size: .8rem; color: var(--bi-muted); }
+.bosun-inbox .bosun-project:is([aria-current], :hover) { background: var(--bi-tint); border-color: var(--bi-link); }
+.bosun-inbox article {
+    margin-top: 1rem;
+    border-top: 1px solid var(--bi-line);
+    padding-top: 1rem;
+}
+.bosun-inbox article p { color: var(--bi-text); }
+.bosun-inbox .bosun-quiet, .bosun-inbox .bosun-notice, .bosun-badge {
+    margin-top: 1rem;
+    padding: .75rem 1rem;
+    background: var(--bi-tint);
+    border-radius: 8px;
+}
+.bosun-inbox .bosun-notice, .bosun-badge {
+    color: var(--bi-warn);
+    background: color-mix(in srgb, var(--bi-warn) 9%, var(--bi-panel));
+}
+.bosun-badge { display: inline-block; margin: 0 .4rem 0 0; padding: .2rem .6rem; font-size: .8rem; font-weight: 600; }
+@media (max-width: 740px) {
+    .bosun-grid { display: block; }
+    .bosun-inbox :is(button, select) { min-height: 44px; }
+    .bosun-inbox .bosun-project { display: flex; gap: 1rem; justify-content: space-between; }
+    .bosun-project span { flex-shrink: 0; }
+    .bosun-inbox label:has([name="hour"]) { flex-grow: 1; }
+}

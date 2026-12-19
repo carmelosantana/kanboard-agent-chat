@@ -18,6 +18,15 @@ class Plugin extends Base
         // chatparts UI kit, vendored as a hash-checked copy (scripts/sync-chatparts.sh).
         require_once __DIR__.'/vendor-chatparts/autoload.php';
 
+        $this->route->addRoute('agentchat/inbox', 'InboxController', 'index', 'AgentChat');
+        $this->route->addRoute('agentchat/inbox/change', 'InboxController', 'change', 'AgentChat');
+        $this->applicationAccessMap->add('InboxController', ['index', 'change'], Role::APP_USER);
+        $this->projectAccessMap->add('InboxController', ['index'], Role::PROJECT_VIEWER);
+        $this->hook->on('template:header:dropdown', [
+            'template' => 'AgentChat:inbox/menu',
+            'callable' => fn () => ['bosunAvailable' => isset($this->container['bosun']) && $this->userSession->isLogged()],
+        ]);
+
         $this->route->addRoute('project/:project_id/chat', 'RoomController', 'show', 'AgentChat');
         $this->route->addRoute('agentchat/:project_id/poll', 'RoomController', 'poll', 'AgentChat');
         $this->route->addRoute('agentchat/:project_id/send', 'RoomController', 'send', 'AgentChat');
