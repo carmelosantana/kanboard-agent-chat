@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 — Unreleased
+## 0.7.0 — 2026-12-19
 
 - Agents can search and read a project's knowledge documents over MCP with `agentchat_knowledge`, and project managers can save one with `agentchat_knowledge_save`. Needs McpServer 0.7.0. The chat and lease tools are unchanged.
 - `knowledgeUpsert` with `metadata` set to `null` keeps the stored metadata instead of clearing it. Leaving `metadata` out, or sending `{}`, still clears it.
