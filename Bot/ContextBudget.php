@@ -68,7 +68,7 @@ class ContextBudget extends Base
 
         $messages = new MessageModel($this->container);
         $rows = $scope->taskId === null
-            ? $messages->roomBefore($roomId, PHP_INT_MAX, self::HISTORY_LIMIT - 1)
+            ? $messages->roomBefore($roomId, null, self::HISTORY_LIMIT - 1)
             : $messages->privateThread($roomId, $userId, $scope->taskId, self::HISTORY_LIMIT - 1);
 
         $draftLen = max(0, min(MessageModel::MAX_BODY, $draftLen));
