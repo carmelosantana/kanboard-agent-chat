@@ -58,6 +58,21 @@ Online dots from [Presence](https://github.com/carmelosantana/kanboard-presence)
 After install, if Kanboard sits behind a proxy, read [Streaming behind a proxy](#streaming-behind-a-proxy)
 and ask the bot something long: the answer should appear a few words at a time, not all at once.
 
+## Private reminders with Bosun
+
+When Bosun is available, open **Bosun Inbox** in your account menu. Choose an existing Bosun
+agent you own or select **Create Bosun**. The new account starts without project access.
+
+1. In **Project settings → Permissions**, add both your account and the displayed agent username
+   directly to the project. Group access alone does not qualify.
+2. Refresh the inbox, choose a project, daily hour and time zone, then select **Watch project**.
+3. Select **Scan now** to check for overdue tasks immediately. The inbox shows a warning if the
+   Bosun scheduler has not checked in recently.
+
+Open the linked task, snooze a reminder for 24 hours, or dismiss it. Only you see your reminders.
+These checks use no AI model and never edit a task or post to a chat room. Pausing a watch clears
+its current reminders. Resume to scan again, or remove the watch to stop checking the project.
+
 ## Permissions
 
 Membership is Kanboard's own: the project role (direct or through a group; custom project roles count
